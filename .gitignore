@@ -1,0 +1,35 @@
+# Local research & planning archives (keep out of repo)
+reasearch/
+DriftWatch_Plan.zip
+CODE0_WALKTHROUGH.md
+
+# Environment variables (never commit secrets)
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Build & test outputs
+dist/
+build/
+coverage/
+**/coverage/
+.eslintcache
+
+# Logs & temp files
+*.log
+logs/
+tmp/
+.cache/
+
+# OS & editor clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
