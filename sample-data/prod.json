@@ -1,0 +1,13 @@
+{
+  "NODE_ENV": "production",
+  "PORT": "3000",
+  "DEBUG": true,
+  "LOG_LEVEL": "debug",
+  "DB_HOST": "db.prod.internal",
+  "DB_PORT": 27017,
+  "DB_POOL_MAX": 20,
+  "REDIS_URL": "redis://localhost:6379",
+  "JWT_SECRET": "prod-jwt-CANARY-e41b07",
+  "STRIPE_API_KEY": "sk_live_PRODCANARY_k9j8h7g6f5d4",
+  "API_BASE_URL": "http://api.example.com"
+}
