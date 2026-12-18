@@ -1,0 +1,49 @@
+{
+  "$schema": "https://driftwatch.local/schema/v1",
+  "keys": {
+    "NODE_ENV": {
+      "required": true,
+      "type": "string",
+      "allowedValues": ["development", "staging", "production"]
+    },
+    "PORT": {
+      "required": true,
+      "type": "number",
+      "min": 1,
+      "max": 65535
+    },
+    "DB_PORT": {
+      "required": true,
+      "type": "number",
+      "min": 1,
+      "max": 65535
+    },
+    "JWT_SECRET": {
+      "required": true,
+      "secret": true,
+      "minLength": 16
+    },
+    "API_BASE_URL": {
+      "required": true,
+      "perEnv": {
+        "prod": {
+          "pattern": "^https://"
+        }
+      }
+    }
+  },
+  "banned": [
+    {
+      "key": "DEBUG",
+      "valuePattern": "^true$",
+      "environments": ["prod", "production"],
+      "reason": "DEBUG must be disabled in production"
+    },
+    {
+      "key": "*",
+      "valuePattern": "localhost|127\\.0\\.0\\.1",
+      "environments": ["prod", "production"],
+      "reason": "Loopback endpoints are banned in production"
+    }
+  ]
+}

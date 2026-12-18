@@ -1,0 +1,23 @@
+{
+  "name": "driftwatch",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Pre-deployment configuration drift and secret hygiene detector across .env, JSON, and YAML snapshots.",
+  "engines": {
+    "node": ">=22.0.0",
+    "npm": ">=10.0.0"
+  },
+  "scripts": {
+    "install:all": "npm install && npm --prefix backend install && npm --prefix frontend install",
+    "dev": "concurrently -n API,UI -c cyan,green \"npm --prefix backend run dev\" \"npm --prefix frontend run dev\"",
+    "build": "npm --prefix frontend run build",
+    "test": "npm --prefix backend test",
+    "test:coverage": "npm --prefix backend run test:coverage",
+    "lint": "npm --prefix backend run lint && npm --prefix frontend run lint",
+    "seed": "npm --prefix backend run seed",
+    "scan:sample": "node backend/bin/driftwatch.js scan --base sample-data/staging.yaml --target sample-data/prod.json --contract sample-data/driftwatch.schema.json --fail-on high"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

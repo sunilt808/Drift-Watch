@@ -1,0 +1,11 @@
+app:
+  name: payments
+  retries: 3
+  nullField: null
+  emptyStr: ""
+servers:
+  - https://s1.example.com
+  - https://s2.example.com
+defaults: &base
+  timeoutMs: 500
+service: *base

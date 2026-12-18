@@ -1,0 +1,57 @@
+name: DriftWatch PR Gate
+
+on:
+  pull_request:
+    paths:
+      - 'sample-data/**'
+      - '**/*.env*'
+      - 'backend/**'
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  drift-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install backend dependencies
+        run: npm --prefix backend ci
+
+      - name: Run DriftWatch CLI Gate
+        id: driftwatch
+        continue-on-error: true
+        run: |
+          node backend/bin/driftwatch.js scan \
+            --base sample-data/staging.yaml \
+            --target sample-data/prod.json \
+            --contract sample-data/driftwatch.schema.json \
+            --fail-on high \
+            --format markdown > driftwatch-report.md
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+          cat driftwatch-report.md
+
+      - name: Comment PR with DriftWatch report
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const body = fs.readFileSync('driftwatch-report.md', 'utf8');
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body
+            });
+
+      - name: Fail job if DriftWatch gate blocked
+        if: steps.driftwatch.outputs.exit_code != '0'
+        run: exit 1

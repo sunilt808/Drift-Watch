@@ -1,0 +1,185 @@
+name: DriftWatch AI CI Self-Healer
+
+on:
+  workflow_run:
+    workflows: ["CI", "DriftWatch PR Gate"]
+    types: [completed]
+
+# Least-privilege top-level default; elevated write tokens are isolated strictly to execute_decision
+permissions:
+  actions: read
+  contents: read
+
+env:
+  HEAL_ALLOW_SAME_REPO_ONLY: "true"
+  HEAL_PHASE: ${{ vars.DRIFTWATCH_HEAL_PHASE || 'shadow' }}
+
+jobs:
+  diagnose:
+    # Block untrusted fork PR code execution, bot loops, and autofix/* branch recursion
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.actor != 'github-actions[bot]' &&
+      !startsWith(github.event.workflow_run.head_branch, 'autofix/')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      decision: ${{ steps.rca.outputs.decision }}
+      run_id: ${{ github.event.workflow_run.id }}
+      run_attempt: ${{ github.event.workflow_run.run_attempt }}
+      pr_number: ${{ github.event.workflow_run.pull_requests[0].number }}
+
+    steps:
+      - name: Checkout trusted same-repo ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install backend dependencies
+        run: npm --prefix backend ci
+
+      - name: Collect failed job logs (redacted locally before Gemini call)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh run view "${{ github.event.workflow_run.id }}" --log-failed > ci-failed.log || true
+
+      - name: Run Gemini Root-Cause Diagnosis ONCE and persist heal-plan.json
+        id: rca
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: gemini-2.5-flash
+        run: |
+          node backend/bin/driftwatch.js heal \
+            --base sample-data/staging.yaml \
+            --target sample-data/prod.json \
+            --contract sample-data/driftwatch.schema.json \
+            --log ci-failed.log \
+            --phase "$HEAL_PHASE" \
+            --format json > heal-plan.json
+          node backend/bin/driftwatch.js heal \
+            --from-plan heal-plan.json \
+            --format markdown > heal-summary.md
+          DECISION=$(node -e "const p=require('./heal-plan.json'); console.log(p.decision || 'COMMENT_TICKET_ONLY')")
+          echo "decision=$DECISION" >> "$GITHUB_OUTPUT"
+          cat heal-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload redacted RCA & audit hash artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: driftwatch-rca-${{ github.event.workflow_run.id }}
+          path: |
+            heal-plan.json
+            heal-summary.md
+
+  execute_decision:
+    needs: diagnose
+    if: >-
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      always() &&
+      needs.diagnose.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+      issues: write
+
+    steps:
+      - name: Checkout repository for allowlisted non-secret fix PR (Phase pr_only)
+        if: needs.diagnose.outputs.decision == 'SAFE_AUTOFIX_PR' && env.HEAL_PHASE == 'pr_only'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Download persisted RCA plan (never re-calls Gemini)
+        uses: actions/download-artifact@v4
+        with:
+          name: driftwatch-rca-${{ needs.diagnose.outputs.run_id }}
+          path: .driftwatch-rca
+
+      - name: Auto-rerun transient flake (max 2 attempts, Phase reruns/pr_only)
+        if: >-
+          needs.diagnose.outputs.decision == 'AUTO_RERUN_FLAKE' &&
+          env.HEAL_PHASE != 'shadow' &&
+          fromJSON(needs.diagnose.outputs.run_attempt) < 3
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh run rerun "${{ needs.diagnose.outputs.run_id }}" --failed
+
+      - name: Setup Node.js 22 (Phase pr_only)
+        if: needs.diagnose.outputs.decision == 'SAFE_AUTOFIX_PR' && env.HEAL_PHASE == 'pr_only'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install backend dependencies (Phase pr_only)
+        if: needs.diagnose.outputs.decision == 'SAFE_AUTOFIX_PR' && env.HEAL_PHASE == 'pr_only'
+        run: npm --prefix backend ci
+
+      - name: Apply verified non-secret fix from saved heal-plan.json & verify
+        id: apply_verify
+        if: needs.diagnose.outputs.decision == 'SAFE_AUTOFIX_PR' && env.HEAL_PHASE == 'pr_only'
+        run: |
+          node backend/bin/driftwatch.js heal \
+            --base sample-data/staging.yaml \
+            --target sample-data/prod.json \
+            --contract sample-data/driftwatch.schema.json \
+            --from-plan .driftwatch-rca/heal-plan.json \
+            --phase "$HEAL_PHASE" \
+            --apply \
+            --format json > .driftwatch-rca/heal-applied.json
+          node backend/bin/driftwatch.js heal \
+            --from-plan .driftwatch-rca/heal-applied.json \
+            --format markdown > .driftwatch-rca/heal-summary.md
+          npm --prefix backend run lint
+          npm --prefix backend test
+
+      - name: Open Auto-Fix PR for human review (never pushes directly to main)
+        if: >-
+          needs.diagnose.outputs.decision == 'SAFE_AUTOFIX_PR' &&
+          env.HEAL_PHASE == 'pr_only' &&
+          steps.apply_verify.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "driftwatch-autofix[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          BRANCH="autofix/ci-${{ needs.diagnose.outputs.run_id }}"
+          MODIFIED=$(node -e "const path=require('path'); const p=require('./.driftwatch-rca/heal-applied.json'); const f=p.appliedSummary?.modifiedFiles || (p.appliedSummary?.outputPath ? [p.appliedSummary.outputPath] : []); console.log(f.map((x) => path.relative(process.cwd(), x)).join(' '))")
+          if [ -n "$MODIFIED" ] && [ -n "$(git status --porcelain -- $MODIFIED)" ]; then
+            git checkout -b "$BRANCH"
+            git add -- $MODIFIED
+            git commit -m "chore(autofix): apply verified non-secret drift patches"
+            git push origin "$BRANCH"
+            gh pr create \
+              --title "chore(autofix): Gemini CI diagnosis & safe non-secret fixes" \
+              --body-file .driftwatch-rca/heal-summary.md \
+              --base main \
+              --head "$BRANCH"
+          else
+            echo "No allowlisted non-secret config edits produced; skipping PR creation."
+          fi
+
+      - name: Comment RCA diagnosis only (shadow default, high-risk, secret, or infra failure)
+        if: needs.diagnose.outputs.decision == 'COMMENT_TICKET_ONLY' || env.HEAL_PHASE == 'shadow'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PR_NUM="${{ needs.diagnose.outputs.pr_number }}"
+          if [ -n "$PR_NUM" ] && [ "$PR_NUM" != "null" ]; then
+            gh pr comment "$PR_NUM" --body-file .driftwatch-rca/heal-summary.md
+          else
+            gh issue create \
+              --title "CI Self-Healer RCA (Human Action Required) — Run #${{ needs.diagnose.outputs.run_id }}" \
+              --body-file .driftwatch-rca/heal-summary.md || true
+          fi
