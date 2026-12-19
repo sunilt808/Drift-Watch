@@ -18,6 +18,12 @@ function formatDiffCell(cell) {
   return String(cell.value);
 }
 
+function changeBadgeInfo(changeType) {
+  if (changeType === 'added') return { cls: 'sev-badge sev-INFO', label: '+ Added' };
+  if (changeType === 'removed') return { cls: 'sev-badge sev-HIGH', label: '- Removed' };
+  return { cls: 'sev-badge sev-MEDIUM', label: '~ Changed' };
+}
+
 export default function HistoryTimeline({
   projectId,
   environments,
@@ -98,20 +104,24 @@ export default function HistoryTimeline({
 
   useEffect(() => {
     if (comparableEnvs.length === 0) {
-      setCompareEnv((prev) => (prev === '' ? prev : ''));
-      setDiffResult((prev) => (prev === null ? prev : null));
+      setCompareEnv('');
+      setFromVer('');
+      setToVer('');
+      setDiffResult(null);
       return;
     }
-    const targetEnv = comparableEnvs.includes(compareEnv) ? compareEnv : comparableEnvs[0];
-    setCompareEnv((prev) => (prev === targetEnv ? prev : targetEnv));
-    const vers = versionsByEnv[targetEnv] || [];
-    if (vers.length >= 2) {
-      const nextFrom = String(vers[vers.length - 2]);
-      const nextTo = String(vers[vers.length - 1]);
-      setFromVer((prev) => (prev === nextFrom ? prev : nextFrom));
-      setToVer((prev) => (prev === nextTo ? prev : nextTo));
-    }
-  }, [comparableEnvs, compareEnv, versionsByEnv]);
+    setCompareEnv((prev) => (prev && comparableEnvs.includes(prev) ? prev : comparableEnvs[0]));
+  }, [comparableEnvs]);
+
+  useEffect(() => {
+    const vers = versionsByEnv[compareEnv] || [];
+    if (vers.length < 2) return;
+    const fromOk = vers.includes(Number(fromVer));
+    const toOk = vers.includes(Number(toVer));
+    if (fromOk && toOk && fromVer !== toVer) return;
+    setFromVer(String(vers[vers.length - 2]));
+    setToVer(String(vers[vers.length - 1]));
+  }, [compareEnv, versionsByEnv, fromVer, toVer]);
 
   async function handleCompare(e) {
     e.preventDefault();
@@ -140,13 +150,13 @@ export default function HistoryTimeline({
   return (
     <div className="stack-lg">
       <section className="card" aria-label="Compare snapshot versions">
-        <div className="matrix-toolbar" style={{ marginBottom: '0.6rem' }}>
+        <div className="panel-header">
           <div>
-            <h2 className="row-inline" style={{ margin: 0, fontSize: '1.08rem' }}>
-              <GitCompare size={18} color="#38bdf8" /> Compare Snapshot Versions
+            <h2 className="panel-title row-inline">
+              <GitCompare size={16} style={{ color: 'var(--accent)' }} /> Side-by-Side Version Delta Diff
             </h2>
-            <div className="muted" style={{ fontSize: '0.82rem' }}>
-              Inspect keys added, removed, or modified between two immutable versions (secrets stay HMAC-masked)
+            <div className="panel-sub">
+              Inspect keys added, changed, or removed between two immutable versions (secrets stay HMAC-masked)
             </div>
           </div>
         </div>
@@ -182,7 +192,7 @@ export default function HistoryTimeline({
               </div>
 
               <div className="form-row" style={{ marginBottom: 0 }}>
-                <label htmlFor="cmp-from">From Version</label>
+                <label htmlFor="cmp-from">Version A (From)</label>
                 <select id="cmp-from" className="select" value={fromVer} onChange={(e) => setFromVer(e.target.value)}>
                   {(versionsByEnv[compareEnv] || []).map((v) => (
                     <option key={v} value={v}>v{v}</option>
@@ -191,7 +201,7 @@ export default function HistoryTimeline({
               </div>
 
               <div className="form-row" style={{ marginBottom: 0 }}>
-                <label htmlFor="cmp-to">To Version</label>
+                <label htmlFor="cmp-to">Version B (To)</label>
                 <select id="cmp-to" className="select" value={toVer} onChange={(e) => setToVer(e.target.value)}>
                   {(versionsByEnv[compareEnv] || []).map((v) => (
                     <option key={v} value={v}>v{v}</option>
@@ -204,7 +214,7 @@ export default function HistoryTimeline({
               </button>
             </div>
             {fromVer && toVer && fromVer === toVer && (
-              <div className="muted" style={{ fontSize: '0.78rem', marginTop: '0.45rem', color: '#fde68a' }}>
+              <div style={{ fontSize: '0.78rem', marginTop: '0.45rem', color: 'var(--diff-fg)' }}>
                 Choose two different version numbers (From ≠ To) to compare.
               </div>
             )}
@@ -216,10 +226,10 @@ export default function HistoryTimeline({
         {diffResult && (
           <div style={{ marginTop: '1rem' }}>
             <div className="chips" style={{ marginBottom: '0.75rem' }}>
-              <span className="chip">+{diffResult.counts.added} added</span>
-              <span className="chip">-{diffResult.counts.removed} removed</span>
-              <span className="chip">~{diffResult.counts.modified} modified</span>
-              <span className="chip">{diffResult.counts.unchanged} unchanged</span>
+              <span className="sev-badge sev-INFO">+{diffResult.counts.added} Added</span>
+              <span className="sev-badge sev-MEDIUM">~{diffResult.counts.modified} Changed</span>
+              <span className="sev-badge sev-HIGH">-{diffResult.counts.removed} Removed</span>
+              <span className="chip">{diffResult.counts.unchanged} Unchanged</span>
             </div>
 
             <div className="matrix-scroll">
@@ -227,22 +237,25 @@ export default function HistoryTimeline({
                 <thead>
                   <tr>
                     <th className="matrix-key-col">Key Path</th>
-                    <th>Change</th>
-                    <th>v{diffResult.fromVersion}</th>
-                    <th>v{diffResult.toVersion}</th>
+                    <th>Delta</th>
+                    <th>Version A (v{diffResult.fromVersion})</th>
+                    <th>Version B (v{diffResult.toVersion})</th>
                   </tr>
                 </thead>
                 <tbody>
                   {diffResult.changes
                     .filter((c) => c.changeType !== 'unchanged')
-                    .map((c) => (
-                      <tr key={c.key} className={`diff-${c.changeType}`}>
-                        <td className="matrix-key-col">{c.key}</td>
-                        <td><span className="chip">{c.changeType}</span></td>
-                        <td className="cell-val">{formatDiffCell(c.before)}</td>
-                        <td className="cell-val">{formatDiffCell(c.after)}</td>
-                      </tr>
-                    ))}
+                    .map((c) => {
+                      const badge = changeBadgeInfo(c.changeType);
+                      return (
+                        <tr key={c.key} className={`diff-${c.changeType}`}>
+                          <td className="matrix-key-col">{c.key}</td>
+                          <td><span className={badge.cls}>{badge.label}</span></td>
+                          <td className="cell-val">{formatDiffCell(c.before)}</td>
+                          <td className="cell-val">{formatDiffCell(c.after)}</td>
+                        </tr>
+                      );
+                    })}
                   {diffResult.changes.every((c) => c.changeType === 'unchanged') && (
                     <tr>
                       <td colSpan={4} className="muted">
@@ -259,8 +272,8 @@ export default function HistoryTimeline({
 
       <div className="grid-2">
         <section className="card" aria-label="Snapshot version history">
-          <div className="matrix-toolbar">
-            <h2 style={{ margin: 0, fontSize: '1.08rem' }}>
+          <div className="panel-header">
+            <h2 className="panel-title">
               Snapshots ({snapMeta.total})
             </h2>
 
@@ -284,20 +297,20 @@ export default function HistoryTimeline({
           {snapItems.length === 0 ? (
             <div className="muted">No snapshots uploaded yet for this filter.</div>
           ) : (
-            <div className="stack-sm" style={{ maxHeight: '380px', overflowY: 'auto' }}>
+            <div className="list-stack" style={{ maxHeight: '380px', overflowY: 'auto' }}>
               {snapItems.map((snap) => (
-                <div key={snap.id} className="card-subtle">
+                <div key={snap.id} className="list-row">
                   <div className="row-between">
                     <div className="row-inline">
                       <strong>{snap.environment}</strong>
-                      <span className="chip">v{snap.version}</span>
-                      <span className="chip">{snap.format}</span>
+                      <span className="chip mono">v{snap.version}</span>
+                      <span className={`chip mono env-chip env-fmt-${snap.format}`}>{snap.format}</span>
                     </div>
-                    <span className="muted" style={{ fontSize: '0.78rem' }}>
+                    <span className="muted" style={{ fontSize: '0.76rem' }}>
                       {new Date(snap.createdAt).toLocaleString()}
                     </span>
                   </div>
-                  <div className="muted" style={{ fontSize: '0.8rem', marginTop: '0.3rem' }}>
+                  <div className="muted" style={{ fontSize: '0.79rem', marginTop: '0.28rem' }}>
                     {snap.summary.totalKeys} keys · {snap.summary.secretCount} masked secrets · {snap.summary.warningCount} warning(s)
                   </div>
                 </div>
@@ -333,9 +346,9 @@ export default function HistoryTimeline({
         </section>
 
         <section className="card" aria-label="Persisted audit event feed">
-          <div className="matrix-toolbar" style={{ marginBottom: '0.65rem' }}>
-            <h2 className="row-inline" style={{ margin: 0, fontSize: '1.08rem' }}>
-              <Activity size={17} color="#38bdf8" /> Audit Activity ({auditMeta.total})
+          <div className="panel-header">
+            <h2 className="panel-title row-inline">
+              <Activity size={16} style={{ color: 'var(--accent)' }} /> Audit Activity ({auditMeta.total})
             </h2>
             <div className="filter-group">
               {[
@@ -363,14 +376,14 @@ export default function HistoryTimeline({
           {auditItems.length === 0 ? (
             <div className="muted">No audit events match this category yet.</div>
           ) : (
-            <div className="stack-sm" style={{ maxHeight: '380px', overflowY: 'auto' }}>
+            <div className="list-stack" style={{ maxHeight: '380px', overflowY: 'auto' }}>
               {auditItems.map((ev) => {
                 const isOpen = expandedEventId === ev.id;
                 const hasMeta = ev.metadata && Object.keys(ev.metadata).length > 0;
                 return (
-                  <div key={ev.id} className="card-subtle">
+                  <div key={ev.id} className="list-row">
                     <div className="row-between">
-                      <div className="row-inline">
+                      <div className="row-inline" style={{ flexWrap: 'wrap' }}>
                         <span
                           className={`sev-badge ${
                             ev.status === 'blocked' ? 'sev-HIGH' : ev.status === 'warn' ? 'sev-MEDIUM' : 'sev-INFO'
@@ -378,13 +391,13 @@ export default function HistoryTimeline({
                         >
                           {ev.eventType}
                         </span>
-                        {ev.actor && <span className="chip">{ev.actor}</span>}
+                        {ev.actor && <span className="chip mono">{ev.actor}</span>}
                       </div>
-                      <span className="muted" style={{ fontSize: '0.76rem' }}>
+                      <span className="muted" style={{ fontSize: '0.75rem' }}>
                         {new Date(ev.createdAt).toLocaleString()}
                       </span>
                     </div>
-                    <div style={{ fontSize: '0.84rem', marginTop: '0.35rem' }}>{ev.summary}</div>
+                    <div style={{ fontSize: '0.83rem', marginTop: '0.32rem' }}>{ev.summary}</div>
                     {ev.eventType === 'CI_HEAL_ANALYZED' && (
                       <div style={{ marginTop: '0.45rem', display: 'flex', gap: '0.35rem', flexWrap: 'wrap', alignItems: 'center' }}>
                         <span className="muted" style={{ fontSize: '0.73rem' }}>

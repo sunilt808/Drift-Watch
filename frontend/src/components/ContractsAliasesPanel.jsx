@@ -136,7 +136,7 @@ export default function ContractsAliasesPanel({ project, onUpdated }) {
     setNewCanonical('');
     await persistPolicies({
       nextAliases: next,
-      successText: `Mapped alias "${newAlias.trim()} → ${newCanonical.trim()}" and updated drift matrix.`
+      successText: `Mapped alias "${newAlias.trim()}" -> "${newCanonical.trim()}" and updated drift matrix.`
     });
   }
 
@@ -179,8 +179,7 @@ export default function ContractsAliasesPanel({ project, onUpdated }) {
       ...(ruleMinNum !== '' ? { minNumber: Number(ruleMinNum) } : {}),
       ...(ruleMaxNum !== '' ? { maxNumber: Number(ruleMaxNum) } : {}),
       ...(rulePattern.trim() ? { pattern: rulePattern.trim() } : {}),
-      allowedValues: ruleAllowed.split(',').map((s) => s.trim()).filter(Boolean),
-      environments: []
+      ...(ruleAllowed.trim() ? { allowedValues: ruleAllowed.split(',').map((s) => s.trim()).filter(Boolean) } : {})
     };
     const next = [...rules, rule];
     setRules(next);
@@ -299,47 +298,54 @@ export default function ContractsAliasesPanel({ project, onUpdated }) {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-      <div className="card hero-banner" style={{ padding: '1rem 1.25rem' }}>
-        <div>
-          <h2 style={{ margin: 0, fontSize: '1.12rem' }}>Config Contracts, Banned Rules & Key Aliases</h2>
-          <div className="muted" style={{ fontSize: '0.82rem' }}>
-            Enforce checked-in schemas (<code>driftwatch.schema.json</code> / <code>.env.example</code>), banned values, and cross-format aliases
+    <div className="stack-lg">
+      <section className="card" aria-label="Policy baseline actions">
+        <div className="panel-header" style={{ marginBottom: 0, paddingBottom: 0, borderBottom: 'none' }}>
+          <div>
+            <h2 className="panel-title">Config Contracts, Banned Rules & Key Aliases</h2>
+            <div className="panel-sub">
+              Enforce checked-in schemas (<code>driftwatch.schema.json</code> / <code>.env.example</code>), banned values, and cross-format aliases
+            </div>
+          </div>
+          <div className="row-actions" style={{ maxWidth: '100%' }}>
+            <select
+              aria-label="Org policy baseline template"
+              className="select"
+              style={{ width: 'auto', minWidth: 0, maxWidth: '100%', flex: '1 1 200px' }}
+              value={selectedTemplate}
+              onChange={(e) => setSelectedTemplate(e.target.value)}
+            >
+              {Object.entries(ORG_POLICY_TEMPLATES).map(([id, tpl]) => (
+                <option key={id} value={id}>{tpl.label}</option>
+              ))}
+            </select>
+            <button type="button" className="btn" onClick={applyOrgTemplate} disabled={saving}>
+              Apply Org Template
+            </button>
+            <button type="button" className="btn" onClick={applyHardeningPack}>
+              <Sparkles size={14} /> Add Prod Hardening Pack
+            </button>
+            <button type="button" className="btn btn-primary" onClick={handleSaveAll} disabled={saving}>
+              <Save size={14} /> {saving ? 'Saving…' : 'Save & Re-Audit'}
+            </button>
           </div>
         </div>
-        <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap', alignItems: 'center' }}>
-          <select
-            aria-label="Org policy baseline template"
-            className="select"
-            style={{ width: 'auto', minWidth: '205px', paddingBlock: '0.45rem' }}
-            value={selectedTemplate}
-            onChange={(e) => setSelectedTemplate(e.target.value)}
-          >
-            {Object.entries(ORG_POLICY_TEMPLATES).map(([id, tpl]) => (
-              <option key={id} value={id}>{tpl.label}</option>
-            ))}
-          </select>
-          <button type="button" className="btn" onClick={applyOrgTemplate} disabled={saving}>
-            Apply Org Template
-          </button>
-          <button type="button" className="btn" onClick={applyHardeningPack}>
-            <Sparkles size={15} /> Add Prod Hardening Pack
-          </button>
-          <button type="button" className="btn btn-primary" onClick={handleSaveAll} disabled={saving}>
-            <Save size={15} /> {saving ? 'Saving…' : 'Save & Re-Audit'}
-          </button>
-        </div>
-      </div>
+      </section>
 
       {error && <div className="alert alert-error">{error}</div>}
       {saved && <div className="alert alert-ok">{saved}</div>}
 
       <section className="card" aria-label="Import checked-in contract file">
-        <div className="matrix-toolbar" style={{ marginBottom: '0.6rem' }}>
-          <h3 style={{ margin: 0, fontSize: '1.02rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-            <FileCode size={17} color="#38bdf8" /> Import Checked-In Contract (`driftwatch.schema.json` / `.env.example`)
-          </h3>
-          <div className="filter-group">
+        <div className="panel-header">
+          <div style={{ minWidth: 0 }}>
+            <h3 className="panel-title row-inline">
+              <FileCode size={16} style={{ color: 'var(--accent)', flexShrink: 0 }} /> Import Checked-In Contract
+            </h3>
+            <div className="panel-sub">
+              Load <code>driftwatch.schema.json</code> or <code>.env.example</code> baseline definitions
+            </div>
+          </div>
+          <div className="segmented-control">
             <button
               type="button"
               className={`filter-pill ${importKind === 'schema' ? 'active' : ''}`}
@@ -376,109 +382,116 @@ export default function ContractsAliasesPanel({ project, onUpdated }) {
       </section>
 
       <div className="grid-2">
-        <section className="card" aria-label="Config contract rules">
-          <h3 style={{ marginTop: 0, fontSize: '1.02rem' }}>Schema Contract Rules ({rules.length})</h3>
-          <form onSubmit={handleAddRule} className="card-subtle" style={{ marginBottom: '0.9rem' }}>
-            <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr', gap: '0.6rem' }}>
-              <div className="form-row">
-                <label htmlFor="rule-key">Key Path</label>
-                <input id="rule-key" className="input" placeholder="PORT" value={ruleKey} onChange={(e) => setRuleKey(e.target.value)} />
-              </div>
-              <div className="form-row">
-                <label htmlFor="rule-type">Expected Type</label>
-                <select id="rule-type" className="select" value={ruleType} onChange={(e) => setRuleType(e.target.value)}>
-                  <option value="">Any</option>
-                  <option value="string">string</option>
-                  <option value="number">number</option>
-                  <option value="boolean">boolean</option>
-                </select>
-              </div>
-              <div className="form-row">
-                <label htmlFor="rule-min-len">Min Length</label>
-                <input id="rule-min-len" type="number" className="input" placeholder="16" value={ruleMinLen} onChange={(e) => setRuleMinLen(e.target.value)} />
-              </div>
-              <div className="form-row">
-                <label htmlFor="rule-pattern">Regex Pattern</label>
-                <input id="rule-pattern" className="input" placeholder="^https://" value={rulePattern} onChange={(e) => setRulePattern(e.target.value)} />
-              </div>
-              <div className="form-row">
-                <label htmlFor="rule-min-num">Min Number</label>
-                <input id="rule-min-num" type="number" className="input" placeholder="1" value={ruleMinNum} onChange={(e) => setRuleMinNum(e.target.value)} />
-              </div>
-              <div className="form-row">
-                <label htmlFor="rule-max-num">Max Number</label>
-                <input id="rule-max-num" type="number" className="input" placeholder="65535" value={ruleMaxNum} onChange={(e) => setRuleMaxNum(e.target.value)} />
-              </div>
+        <div className="stack-lg">
+          <section className="card" aria-label="Config contract rules">
+            <div className="panel-header">
+              <h3 className="panel-title">Schema Contract Rules ({rules.length})</h3>
             </div>
-
-            <div className="form-row">
-              <label htmlFor="rule-allowed">Allowed Enum Values (comma-separated)</label>
-              <input id="rule-allowed" className="input" placeholder="development, staging, production" value={ruleAllowed} onChange={(e) => setRuleAllowed(e.target.value)} />
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', cursor: 'pointer' }}>
-                <input type="checkbox" checked={ruleRequired} onChange={(e) => setRuleRequired(e.target.checked)} />
-                <span>Required key</span>
-              </label>
-              <button type="submit" className="btn btn-sm btn-primary">
-                <Plus size={14} /> Add Rule
-              </button>
-            </div>
-          </form>
-
-          {rules.length === 0 ? (
-            <div className="alert alert-info">
-              No contract rules defined yet. Click <strong>Add Prod Hardening Pack</strong> above or import <code>driftwatch.schema.json</code> to get started.
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-              {rules.map((r, idx) => (
-                <div key={`${r.key}-${idx}`} className="card-subtle" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
-                  <div>
-                    <strong style={{ fontFamily: 'var(--font-mono)' }}>{r.key}</strong>
-                    <div className="muted" style={{ fontSize: '0.78rem' }}>
-                      {r.required ? 'required · ' : ''}
-                      {r.expectedType ? `type=${r.expectedType} · ` : ''}
-                      {typeof r.minLength === 'number' ? `minLen=${r.minLength} · ` : ''}
-                      {typeof r.minNumber === 'number' ? `min=${r.minNumber} · ` : ''}
-                      {typeof r.maxNumber === 'number' ? `max=${r.maxNumber} · ` : ''}
-                      {r.pattern ? `regex=/${r.pattern}/ · ` : ''}
-                      {r.environments?.length ? `envs=[${r.environments.join(',')}] · ` : ''}
-                      {r.allowedValues?.length ? `enum=[${r.allowedValues.join(',')}]` : ''}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-danger"
-                    disabled={saving}
-                    onClick={async () => {
-                      const next = rules.filter((_, i) => i !== idx);
-                      setRules(next);
-                      await persistPolicies({ nextRules: next, successText: `Removed contract rule "${r.key}".` });
-                    }}
-                    aria-label={`Remove contract ${r.key}`}
-                  >
-                    <Trash2 size={13} />
-                  </button>
+            <form onSubmit={handleAddRule} className="card-subtle" style={{ marginBottom: '0.9rem' }}>
+              <div className="form-grid-2">
+                <div className="form-row">
+                  <label htmlFor="rule-key">Key Path</label>
+                  <input id="rule-key" className="input mono" placeholder="PORT" value={ruleKey} onChange={(e) => setRuleKey(e.target.value)} />
                 </div>
-              ))}
-            </div>
-          )}
-        </section>
+                <div className="form-row">
+                  <label htmlFor="rule-type">Expected Type</label>
+                  <select id="rule-type" className="select" value={ruleType} onChange={(e) => setRuleType(e.target.value)}>
+                    <option value="">Any</option>
+                    <option value="string">string</option>
+                    <option value="number">number</option>
+                    <option value="boolean">boolean</option>
+                  </select>
+                </div>
+                <div className="form-row">
+                  <label htmlFor="rule-min-len">Min Length</label>
+                  <input id="rule-min-len" type="number" className="input" placeholder="16" value={ruleMinLen} onChange={(e) => setRuleMinLen(e.target.value)} />
+                </div>
+                <div className="form-row">
+                  <label htmlFor="rule-pattern">Regex Pattern</label>
+                  <input id="rule-pattern" className="input mono" placeholder="^https://" value={rulePattern} onChange={(e) => setRulePattern(e.target.value)} />
+                </div>
+                <div className="form-row">
+                  <label htmlFor="rule-min-num">Min Number</label>
+                  <input id="rule-min-num" type="number" className="input" placeholder="1" value={ruleMinNum} onChange={(e) => setRuleMinNum(e.target.value)} />
+                </div>
+                <div className="form-row">
+                  <label htmlFor="rule-max-num">Max Number</label>
+                  <input id="rule-max-num" type="number" className="input" placeholder="65535" value={ruleMaxNum} onChange={(e) => setRuleMaxNum(e.target.value)} />
+                </div>
+              </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+              <div className="form-row">
+                <label htmlFor="rule-allowed">Allowed Enum Values (comma-separated)</label>
+                <input id="rule-allowed" className="input" placeholder="development, staging, production" value={ruleAllowed} onChange={(e) => setRuleAllowed(e.target.value)} />
+              </div>
+
+              <div className="row-between">
+                <label className="checkbox-row">
+                  <input type="checkbox" checked={ruleRequired} onChange={(e) => setRuleRequired(e.target.checked)} />
+                  <span>Required key</span>
+                </label>
+                <button type="submit" className="btn btn-sm btn-primary">
+                  <Plus size={13} /> Add Rule
+                </button>
+              </div>
+            </form>
+
+            {rules.length === 0 ? (
+              <div className="alert alert-info">
+                No contract rules defined yet. Click <strong>Add Prod Hardening Pack</strong> above or import <code>driftwatch.schema.json</code> to get started.
+              </div>
+            ) : (
+              <div className="list-stack">
+                {rules.map((r, idx) => (
+                  <div key={`${r.key}-${idx}`} className="list-row row-nowrap">
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <strong className="mono" style={{ fontSize: '0.85rem' }}>{r.key}</strong>
+                      <div className="muted mono" style={{ fontSize: '0.75rem', marginTop: '0.15rem' }}>
+                        {r.required ? 'required · ' : ''}
+                        {r.expectedType ? `type=${r.expectedType} · ` : ''}
+                        {typeof r.minLength === 'number' ? `minLen=${r.minLength} · ` : ''}
+                        {typeof r.minNumber === 'number' ? `min=${r.minNumber} · ` : ''}
+                        {typeof r.maxNumber === 'number' ? `max=${r.maxNumber} · ` : ''}
+                        {r.pattern ? `regex=/${r.pattern}/ · ` : ''}
+                        {r.environments?.length ? `envs=[${r.environments.join(',')}] · ` : ''}
+                        {r.allowedValues?.length ? `enum=[${r.allowedValues.join(',')}]` : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-danger"
+                      style={{ flexShrink: 0 }}
+                      disabled={saving}
+                      onClick={async () => {
+                        const next = rules.filter((_, i) => i !== idx);
+                        setRules(next);
+                        await persistPolicies({ nextRules: next, successText: `Removed contract rule "${r.key}".` });
+                      }}
+                      aria-label={`Remove contract ${r.key}`}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+
+        <div className="stack-lg">
           <section className="card" aria-label="Banned config keys and values">
-            <h3 style={{ marginTop: 0, fontSize: '1.02rem' }}>Banned Key / Value Policies ({bannedRules.length})</h3>
+            <div className="panel-header">
+              <h3 className="panel-title">Banned Key / Value Policies ({bannedRules.length})</h3>
+            </div>
             <form onSubmit={handleAddBanned} className="card-subtle" style={{ marginBottom: '0.9rem' }}>
-              <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr', gap: '0.6rem' }}>
+              <div className="form-grid-2">
                 <div className="form-row">
                   <label htmlFor="ban-key">Key (* for any)</label>
-                  <input id="ban-key" className="input" placeholder="DEBUG or *" value={banKey} onChange={(e) => setBanKey(e.target.value)} />
+                  <input id="ban-key" className="input mono" placeholder="DEBUG or *" value={banKey} onChange={(e) => setBanKey(e.target.value)} />
                 </div>
                 <div className="form-row">
                   <label htmlFor="ban-pat">Banned Value Regex</label>
-                  <input id="ban-pat" className="input" placeholder="^true$ or localhost" value={banPattern} onChange={(e) => setBanPattern(e.target.value)} />
+                  <input id="ban-pat" className="input mono" placeholder="^true$ or localhost" value={banPattern} onChange={(e) => setBanPattern(e.target.value)} />
                 </div>
                 <div className="form-row">
                   <label htmlFor="ban-envs">Target Envs</label>
@@ -490,7 +503,7 @@ export default function ContractsAliasesPanel({ project, onUpdated }) {
                 </div>
               </div>
               <button type="submit" className="btn btn-sm btn-primary">
-                <Plus size={14} /> Add Banned Rule
+                <Plus size={13} /> Add Banned Rule
               </button>
             </form>
 
@@ -499,21 +512,23 @@ export default function ContractsAliasesPanel({ project, onUpdated }) {
                 No banned key/value rules configured. Add rules such as <code>DEBUG=^true$</code> for prod guardrails.
               </div>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+              <div className="list-stack">
                 {bannedRules.map((b, idx) => (
-                  <div key={idx} className="card-subtle" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
-                    <div style={{ fontSize: '0.82rem' }}>
+                  <div key={idx} className="list-row row-nowrap">
+                    <div style={{ flex: 1, minWidth: 0, fontSize: '0.82rem', overflowWrap: 'anywhere' }}>
                       <code>{b.key || '*'}</code> matches <code>{b.valuePattern || '(any)'}</code> [{(b.environments || []).join(', ') || 'all'}] — {b.reason}
                     </div>
                     <button
                       type="button"
                       className="btn btn-sm btn-danger"
+                      style={{ flexShrink: 0 }}
                       disabled={saving}
                       onClick={async () => {
                         const next = bannedRules.filter((_, i) => i !== idx);
                         setBannedRules(next);
                         await persistPolicies({ nextBanned: next, successText: 'Removed banned rule.' });
                       }}
+                      aria-label={`Remove banned rule ${b.key || idx}`}
                     >
                       <Trash2 size={13} />
                     </button>
@@ -524,35 +539,38 @@ export default function ContractsAliasesPanel({ project, onUpdated }) {
           </section>
 
           <section className="card" aria-label="Cross-format key aliases">
-            <h3 style={{ marginTop: 0, fontSize: '1.02rem' }}>Key Aliases ({aliases.length})</h3>
+            <div className="panel-header">
+              <h3 className="panel-title">Key Aliases ({aliases.length})</h3>
+            </div>
             <form onSubmit={handleAddAlias} className="card-subtle" style={{ marginBottom: '0.9rem' }}>
-              <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr', gap: '0.6rem' }}>
+              <div className="form-grid-2">
                 <div className="form-row">
                   <label htmlFor="alias-src">Source Key Path</label>
-                  <input id="alias-src" className="input" placeholder="db.host" value={newAlias} onChange={(e) => setNewAlias(e.target.value)} />
+                  <input id="alias-src" className="input mono" placeholder="db.host" value={newAlias} onChange={(e) => setNewAlias(e.target.value)} />
                 </div>
                 <div className="form-row">
                   <label htmlFor="alias-dst">Canonical Key</label>
-                  <input id="alias-dst" className="input" placeholder="DB_HOST" value={newCanonical} onChange={(e) => setNewCanonical(e.target.value)} />
+                  <input id="alias-dst" className="input mono" placeholder="DB_HOST" value={newCanonical} onChange={(e) => setNewCanonical(e.target.value)} />
                 </div>
               </div>
               <button type="submit" className="btn btn-sm btn-primary">
-                <Plus size={14} /> Add Alias Mapping
+                <Plus size={13} /> Add Alias Mapping
               </button>
             </form>
 
             {aliases.length === 0 ? (
               <div className="muted">No key aliases mapped (useful for mapping JSON <code>db.host</code> to <code>.env</code> <code>DB_HOST</code>).</div>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+              <div className="list-stack">
                 {aliases.map((a, idx) => (
-                  <div key={`${a.alias}-${idx}`} className="card-subtle" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.86rem' }}>
+                  <div key={`${a.alias}-${idx}`} className="list-row row-nowrap">
+                    <span className="mono" style={{ flex: 1, minWidth: 0, fontSize: '0.84rem', overflowWrap: 'anywhere' }}>
                       {a.alias} → <strong>{a.canonical}</strong>
                     </span>
                     <button
                       type="button"
                       className="btn btn-sm btn-danger"
+                      style={{ flexShrink: 0 }}
                       disabled={saving}
                       onClick={async () => {
                         const next = aliases.filter((_, i) => i !== idx);
@@ -570,21 +588,23 @@ export default function ContractsAliasesPanel({ project, onUpdated }) {
           </section>
 
           <section className="card" aria-label="Ignored key paths">
-            <h3 style={{ marginTop: 0, fontSize: '1.02rem' }}>Ignored / Noisy Key Paths ({ignoredKeys.length})</h3>
+            <div className="panel-header">
+              <h3 className="panel-title">Ignored / Noisy Key Paths ({ignoredKeys.length})</h3>
+            </div>
             <form onSubmit={handleAddIgnoreKey} className="card-subtle" style={{ marginBottom: '0.9rem' }}>
-              <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'flex-end' }}>
-                <div className="form-row" style={{ flex: 1, marginBottom: 0 }}>
+              <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                <div className="form-row" style={{ flex: '1 1 180px', minWidth: 0, marginBottom: 0 }}>
                   <label htmlFor="ignore-key-input">Key Path to Exclude from Matrix & Gate (e.g. array indices)</label>
                   <input
                     id="ignore-key-input"
-                    className="input"
+                    className="input mono"
                     placeholder="servers[0] or metadata.buildTime"
                     value={newIgnoreKey}
                     onChange={(e) => setNewIgnoreKey(e.target.value)}
                   />
                 </div>
                 <button type="submit" className="btn btn-sm btn-primary">
-                  <Plus size={14} /> Ignore Key
+                  <Plus size={13} /> Ignore Key
                 </button>
               </div>
             </form>
@@ -594,12 +614,12 @@ export default function ContractsAliasesPanel({ project, onUpdated }) {
             ) : (
               <div className="chips">
                 {ignoredKeys.map((k) => (
-                  <span key={k} className="chip" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                  <span key={k} className="chip row-inline">
                     <code>{k}</code>
                     <button
                       type="button"
                       className="btn btn-sm btn-danger"
-                      style={{ padding: '0.1rem 0.3rem' }}
+                      style={{ padding: '0.1rem 0.28rem' }}
                       disabled={saving}
                       onClick={async () => {
                         const next = ignoredKeys.filter((item) => item !== k);

@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { Search, FolderKanban, KeyRound, Command, ArrowRight, UserCheck } from 'lucide-react';
+import { Search, FolderKanban, KeyRound, Command, ArrowRight, UserCheck, GitCompare } from 'lucide-react';
 
 export default function CommandPalette({
   open,
@@ -7,6 +7,7 @@ export default function CommandPalette({
   projects = [],
   currentDrift = null,
   onNavigateProject,
+  onOpenSandbox,
   onSelectTab,
   onSelectKey,
   onSwitchRole
@@ -14,28 +15,48 @@ export default function CommandPalette({
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef(null);
+  const prevFocusedRef = useRef(null);
 
   useEffect(() => {
     if (open) {
+      prevFocusedRef.current = document.activeElement;
       setQuery('');
       setActiveIndex(0);
-      setTimeout(() => inputRef.current?.focus(), 20);
+      const timer = setTimeout(() => inputRef.current?.focus(), 20);
+      return () => clearTimeout(timer);
     }
+    if (prevFocusedRef.current && typeof prevFocusedRef.current.focus === 'function') {
+      prevFocusedRef.current.focus();
+      prevFocusedRef.current = null;
+    }
+    return undefined;
   }, [open]);
 
   const items = useMemo(() => {
     const list = [];
 
+    if (onOpenSandbox) {
+      list.push({
+        id: 'nav-sandbox',
+        group: 'Tools',
+        label: 'Open Instant Diff Sandbox (Client-Side)',
+        hint: '.env / JSON / YAML',
+        icon: GitCompare,
+        run: () => onOpenSandbox()
+      });
+    }
+
     if (currentDrift?.matrix?.rows) {
       list.push(
-        { id: 'tab-matrix', group: 'Workspace Tabs', label: 'Switch to Overview & Matrix', icon: Command, run: () => onSelectTab?.('matrix') },
+        { id: 'tab-cockpit', group: 'Workspace Tabs', label: 'Switch to Cockpit Topology & Charts', icon: Command, run: () => onSelectTab?.('cockpit') },
+        { id: 'tab-matrix', group: 'Workspace Tabs', label: 'Switch to Drift Explorer & Matrix', icon: Command, run: () => onSelectTab?.('matrix') },
+        { id: 'tab-findings', group: 'Workspace Tabs', label: 'Switch to Findings Triage Board', icon: Command, run: () => onSelectTab?.('findings') },
         { id: 'tab-gate', group: 'Workspace Tabs', label: 'Switch to Promotion Gate & AI Healer', icon: Command, run: () => onSelectTab?.('gate') },
-        { id: 'tab-findings', group: 'Workspace Tabs', label: 'Switch to Findings & Risks', icon: Command, run: () => onSelectTab?.('findings') },
-        { id: 'tab-contracts', group: 'Workspace Tabs', label: 'Switch to Contracts, Aliases & Ignored Keys', icon: Command, run: () => onSelectTab?.('contracts') },
+        { id: 'tab-fix', group: 'Workspace Tabs', label: 'Switch to Fix & What-If Studio', icon: Command, run: () => onSelectTab?.('fix') },
+        { id: 'tab-contracts', group: 'Workspace Tabs', label: 'Switch to Contracts, Aliases & Policies', icon: Command, run: () => onSelectTab?.('contracts') },
         { id: 'tab-ops', group: 'Workspace Tabs', label: 'Switch to Code Scan & Live Ops', icon: Command, run: () => onSelectTab?.('ops') },
         { id: 'tab-upload', group: 'Workspace Tabs', label: 'Switch to Upload & Test Lab', icon: Command, run: () => onSelectTab?.('upload') },
-        { id: 'tab-fix', group: 'Workspace Tabs', label: 'Switch to Fix & What-If Studio', icon: Command, run: () => onSelectTab?.('fix') },
-        { id: 'tab-history', group: 'Workspace Tabs', label: 'Switch to Audit Log & Version Diff', icon: Command, run: () => onSelectTab?.('history') }
+        { id: 'tab-history', group: 'Workspace Tabs', label: 'Switch to Version Diff & Audit Log', icon: Command, run: () => onSelectTab?.('history') }
       );
       for (const row of currentDrift.matrix.rows.slice(0, 60)) {
         list.push({
@@ -71,7 +92,7 @@ export default function CommandPalette({
     return list
       .filter((it) => it.label.toLowerCase().includes(q) || (it.hint || '').toLowerCase().includes(q))
       .slice(0, 16);
-  }, [query, projects, currentDrift, onNavigateProject, onSelectTab, onSelectKey, onSwitchRole]);
+  }, [query, projects, currentDrift, onNavigateProject, onOpenSandbox, onSelectTab, onSelectKey, onSwitchRole]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -97,13 +118,23 @@ export default function CommandPalette({
   }
 
   return (
-    <div className="palette-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label="Quick command palette">
+    <div
+      className="palette-backdrop"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Quick command palette"
+    >
       <div className="palette-panel" onClick={(e) => e.stopPropagation()} onKeyDown={handleKeyDown}>
         <div className="palette-search">
-          <Search size={16} color="#94a3b8" />
+          <Search size={15} style={{ color: 'var(--muted)', flexShrink: 0 }} />
           <input
             ref={inputRef}
             className="palette-input"
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="palette-listbox"
+            aria-activedescendant={items[activeIndex]?.id}
             placeholder="Jump to workspace, tab, config key, or switch RBAC role…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -111,7 +142,7 @@ export default function CommandPalette({
           <span className="kbd">ESC</span>
         </div>
 
-        <div className="palette-results">
+        <div id="palette-listbox" role="listbox" className="palette-results">
           {items.length === 0 ? (
             <div className="muted" style={{ padding: '1.25rem', textAlign: 'center' }}>
               No matching commands, projects, or keys.
@@ -122,6 +153,9 @@ export default function CommandPalette({
               return (
                 <button
                   key={item.id}
+                  id={item.id}
+                  role="option"
+                  aria-selected={idx === activeIndex}
                   type="button"
                   className={`palette-item ${idx === activeIndex ? 'active' : ''}`}
                   onMouseEnter={() => setActiveIndex(idx)}
@@ -131,13 +165,13 @@ export default function CommandPalette({
                   }}
                 >
                   <div className="row-inline" style={{ minWidth: 0 }}>
-                    <Icon size={15} color="#38bdf8" />
+                    <Icon size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
                     <span className="truncate" style={{ fontWeight: 500 }}>{item.label}</span>
                   </div>
                   <div className="row-inline" style={{ flexShrink: 0 }}>
                     {item.hint && <span className="chip">{item.hint}</span>}
                     <span className="muted" style={{ fontSize: '0.7rem' }}>{item.group}</span>
-                    <ArrowRight size={13} color="#64748b" />
+                    <ArrowRight size={12} style={{ color: 'var(--muted)' }} />
                   </div>
                 </button>
               );

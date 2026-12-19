@@ -1,0 +1,104 @@
+name: 'DriftWatch Config Gate'
+description: 'Zero-secret cross-environment config drift scanner and promotion gate'
+branding:
+  icon: 'shield'
+  color: 'indigo'
+
+inputs:
+  base:
+    description: 'Baseline configuration file path (e.g. sample-data/staging.yaml)'
+    required: true
+  target:
+    description: 'Target configuration file path(s), space-separated (e.g. sample-data/prod.json)'
+    required: true
+  contract:
+    description: 'Optional schema contract or .env.example file path'
+    required: false
+    default: ''
+  fail-on:
+    description: 'Severity threshold to fail the gate: high, medium, low, or none'
+    required: false
+    default: 'high'
+  format:
+    description: 'Output report format: markdown, json, or table'
+    required: false
+    default: 'markdown'
+  code-dir:
+    description: 'Optional source directory to check process.env coverage against configs'
+    required: false
+    default: ''
+
+outputs:
+  score:
+    description: 'Primary Sync Score percentage between target and baseline'
+    value: ${{ steps.scan.outputs.score }}
+  exit_code:
+    description: 'CLI exit code (0 passed, 1 blocked, 2 usage/parse error)'
+    value: ${{ steps.scan.outputs.exit_code }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Setup Node.js 22
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: 22
+
+    - name: Install DriftWatch backend CLI dependencies
+      shell: bash
+      run: npm --prefix "${{ github.action_path }}/backend" ci --omit=dev
+
+    - name: Run DriftWatch scan
+      id: scan
+      shell: bash
+      env:
+        DW_ACTION_PATH: ${{ github.action_path }}
+        DW_BASE: ${{ inputs.base }}
+        DW_TARGET: ${{ inputs.target }}
+        DW_CONTRACT: ${{ inputs.contract }}
+        DW_FAIL_ON: ${{ inputs.fail-on }}
+        DW_FORMAT: ${{ inputs.format }}
+        DW_CODE_DIR: ${{ inputs.code-dir }}
+      run: |
+        args=(scan --base "$DW_BASE")
+        read -r -a target_arr <<< "$DW_TARGET"
+        args+=(--target "${target_arr[@]}")
+        if [ -n "$DW_CONTRACT" ]; then
+          args+=(--contract "$DW_CONTRACT")
+        fi
+        if [ -n "$DW_CODE_DIR" ]; then
+          args+=(--code "$DW_CODE_DIR")
+        fi
+        args+=(--fail-on "$DW_FAIL_ON")
+
+        set +e
+        node "$DW_ACTION_PATH/backend/bin/driftwatch.js" "${args[@]}" --format json > driftwatch-scan.json
+        code=$?
+        node "$DW_ACTION_PATH/backend/bin/driftwatch.js" "${args[@]}" --format "$DW_FORMAT" > driftwatch-report.out
+        set -e
+
+        score=$(node -e '
+          const fs = require("fs");
+          try {
+            const j = JSON.parse(fs.readFileSync("driftwatch-scan.json", "utf8"));
+            const first = Array.isArray(j.scores) && j.scores[0] ? j.scores[0].score : 0;
+            process.stdout.write(Number(first).toFixed(1));
+          } catch {
+            process.stdout.write("0.0");
+          }
+        ')
+
+        echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+        echo "score=$score" >> "$GITHUB_OUTPUT"
+
+        {
+          echo "### DriftWatch Config Gate (exit=$code, primary Sync Score=${score}%)"
+          echo ""
+          cat driftwatch-report.out
+        } >> "$GITHUB_STEP_SUMMARY"
+        cat driftwatch-report.out
+
+        if [ "$code" != "0" ]; then
+          exit "$code"
+        fi
+

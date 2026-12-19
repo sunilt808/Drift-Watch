@@ -76,7 +76,7 @@ function flattenConfig(rootObj, options = {}) {
     if (node !== null && typeof node === 'object') {
       const keys = Object.keys(node).sort();
       if (keys.length === 0 && currentPath) {
-        recordLeaf(currentPath, '');
+        warnings.push(`Empty object "{}" at "${currentPath}" omitted during flattening.`);
         return;
       }
       for (const key of keys) {

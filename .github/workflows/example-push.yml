@@ -1,0 +1,51 @@
+name: DriftWatch Pipeline Snapshot Push (Example)
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment name (staging or prod)'
+        required: true
+        default: 'prod'
+      config_file:
+        description: 'Configuration manifest path to push'
+        required: true
+        default: 'sample-data/prod.json'
+
+permissions:
+  contents: read
+
+jobs:
+  push-snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Install DriftWatch backend dependencies
+        run: npm --prefix backend ci --omit=dev
+
+      - name: Push immutable snapshot with scoped ingest token
+        env:
+          DRIFTWATCH_TOKEN: ${{ secrets.DRIFTWATCH_INGEST_TOKEN }}
+          DRIFTWATCH_SERVER: ${{ vars.DRIFTWATCH_SERVER_URL }}
+          DRIFTWATCH_PROJECT_ID: ${{ vars.DRIFTWATCH_PROJECT_ID }}
+        run: |
+          if [ -z "$DRIFTWATCH_SERVER" ] || [ -z "$DRIFTWATCH_PROJECT_ID" ]; then
+            echo "Set DRIFTWATCH_SERVER_URL and DRIFTWATCH_PROJECT_ID repository variables to enable push."
+            exit 0
+          fi
+          node backend/bin/driftwatch.js push \
+            --project "$DRIFTWATCH_PROJECT_ID" \
+            --env "${{ inputs.environment }}" \
+            --file "${{ inputs.config_file }}" \
+            --server "$DRIFTWATCH_SERVER" \
+            --token-env DRIFTWATCH_TOKEN \
+            --dedupe \
+            --enforce
+

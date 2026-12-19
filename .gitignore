@@ -28,6 +28,13 @@ coverage/
 logs/
 tmp/
 .cache/
+heal-plan.json
+driftwatch-report.md
+driftwatch-report.out
+driftwatch-scan.json
+playwright-report/
+test-results/
+**/test-results/
 
 # OS & editor clutter
 .DS_Store

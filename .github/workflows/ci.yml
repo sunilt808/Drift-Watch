@@ -6,16 +6,19 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
@@ -25,7 +28,7 @@ jobs:
             frontend/package-lock.json
 
       - name: Cache mongodb-memory-server binaries
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/mongodb-binaries
           key: ${{ runner.os }}-mongo-binaries
@@ -39,11 +42,14 @@ jobs:
       - name: Security audit production dependencies
         run: npm --prefix backend audit --omit=dev --audit-level=high && npm --prefix frontend audit --omit=dev --audit-level=high
 
-      - name: Run backend tests
-        run: npm test
+      - name: Run backend tests with coverage
+        run: npm run test:coverage
 
-      - name: Run frontend tests
-        run: npm run test:frontend
+      - name: Run E2E smoke test
+        run: npm run smoke
+
+      - name: Run frontend tests with coverage
+        run: npm --prefix frontend run test:coverage
 
       - name: Build frontend
         run: npm run build

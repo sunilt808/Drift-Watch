@@ -13,8 +13,23 @@ const envSchema = z.object({
   CORS_ORIGIN: z.string().default('http://127.0.0.1:5173,http://localhost:5173'),
   GEMINI_API_KEY: z.string().trim().optional().default(''),
   GEMINI_MODEL: z.string().trim().min(1).default('gemini-2.5-flash'),
-  DRIFTWATCH_API_TOKENS: z.string().trim().optional().default('')
+  DRIFTWATCH_API_TOKENS: z.string().trim().optional().default(''),
+  DRIFTWATCH_INGEST_TOKENS: z.string().trim().optional().default('')
 });
+
+function splitColonTriplet(entry) {
+  const first = entry.indexOf(':');
+  if (first === -1) return [entry.trim(), '', ''];
+  const second = entry.indexOf(':', first + 1);
+  if (second === -1) {
+    return [entry.slice(0, first).trim(), entry.slice(first + 1).trim(), ''];
+  }
+  return [
+    entry.slice(0, first).trim(),
+    entry.slice(first + 1, second).trim(),
+    entry.slice(second + 1).trim()
+  ];
+}
 
 function parseApiTokens(raw = '') {
   const trimmed = String(raw || '').trim();
@@ -44,11 +59,47 @@ function parseApiTokens(raw = '') {
     .map((entry) => entry.trim())
     .filter(Boolean)
     .map((entry) => {
-      const [token, roleRaw = 'devops', actor = 'token-operator'] = entry.split(':').map((p) => p.trim());
+      const [token, roleRaw = 'devops', actor = 'token-operator'] = splitColonTriplet(entry);
       const role = VALID_ROLES.has(roleRaw.toLowerCase()) ? roleRaw.toLowerCase() : 'devops';
       return { token, role, actor: (actor || 'token-operator').slice(0, 60) };
     })
     .filter((item) => item.token.length > 0);
+}
+
+function parseIngestTokens(raw = '') {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return [];
+
+  if (trimmed.startsWith('[')) {
+    try {
+      const list = JSON.parse(trimmed);
+      if (Array.isArray(list)) {
+        return list
+          .map((item) => ({
+            token: String(item?.token || '').trim(),
+            projectId: String(item?.projectId || '').trim(),
+            actor: String(item?.actor || 'ci-ingest').trim().slice(0, 60)
+          }))
+          .filter((item) => item.token.length > 0 && item.projectId.length > 0);
+      }
+    } catch {
+      throw new Error('Invalid server configuration: DRIFTWATCH_INGEST_TOKENS JSON array failed to parse');
+    }
+  }
+
+  return trimmed
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const [token, projectId = '', actor = 'ci-ingest'] = splitColonTriplet(entry);
+      return {
+        token,
+        projectId,
+        actor: (actor || 'ci-ingest').slice(0, 60)
+      };
+    })
+    .filter((item) => item.token.length > 0 && item.projectId.length > 0);
 }
 
 /**
@@ -65,6 +116,13 @@ function loadConfig(rawEnv = process.env) {
   }
 
   const apiTokens = parseApiTokens(parsed.data.DRIFTWATCH_API_TOKENS);
+  const ingestTokens = parseIngestTokens(parsed.data.DRIFTWATCH_INGEST_TOKENS);
+
+  if (parsed.data.NODE_ENV === 'production' && apiTokens.length === 0) {
+    throw new Error(
+      'Invalid server configuration: DRIFTWATCH_API_TOKENS is required when NODE_ENV=production'
+    );
+  }
 
   return {
     nodeEnv: parsed.data.NODE_ENV,
@@ -78,7 +136,8 @@ function loadConfig(rawEnv = process.env) {
     geminiApiKey: parsed.data.GEMINI_API_KEY || '',
     geminiModel: parsed.data.GEMINI_MODEL,
     apiTokens,
-    authMode: apiTokens.length > 0 ? 'token' : 'local-demo'
+    ingestTokens,
+    authMode: apiTokens.length > 0 || ingestTokens.length > 0 ? 'token' : 'local-demo'
   };
 }
 

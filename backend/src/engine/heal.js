@@ -32,8 +32,39 @@ const NEVER_AUTO_APPLY_CATEGORIES = new Set([
   'oom'
 ]);
 
+const TOKEN_CANDIDATE_RE = /\b[A-Za-z0-9+/=_-]{32,}\b/g;
+
+function shannonEntropy(value) {
+  const counts = new Map();
+  for (const ch of value) {
+    counts.set(ch, (counts.get(ch) || 0) + 1);
+  }
+  let entropy = 0;
+  for (const c of counts.values()) {
+    const p = c / value.length;
+    entropy -= p * Math.log2(p);
+  }
+  return entropy;
+}
+
+function isLikelyUnknownSecretToken(token) {
+  if (/^[0-9a-f]{32,64}$/i.test(token)) {
+    // Allow plain audit hex hashes unless clearly mixed-case random entropy
+    return false;
+  }
+  if (/^[A-Z0-9_]+$/.test(token) || /^[a-z0-9_-]+$/.test(token)) {
+    // Skip constant identifiers like UNTRUSTED_CI_LOG_DATA or kebab-case resource names
+    return false;
+  }
+  const hasUpper = /[A-Z]/.test(token);
+  const hasLower = /[a-z]/.test(token);
+  const hasDigitOrSymbol = /[0-9+/=_-]/.test(token);
+  return hasUpper && hasLower && hasDigitOrSymbol && shannonEntropy(token) >= 4.1;
+}
+
 /**
- * Scrub credential-like substrings and email PII before sending logs to an LLM API.
+ * Scrub credential-like substrings, high-entropy unknown tokens (32+ chars),
+ * and email PII before sending logs to an LLM API or emitting RCA fields.
  *
  * @param {string} text
  * @returns {string}
@@ -46,6 +77,9 @@ function scrubLogText(text) {
   for (const { re, rep } of SCRUB_PATTERNS) {
     clean = clean.replace(re, rep);
   }
+  clean = clean.replace(TOKEN_CANDIDATE_RE, (tok) =>
+    isLikelyUnknownSecretToken(tok) ? '<REDACTED_HIGH_ENTROPY>' : tok
+  );
   return clean;
 }
 

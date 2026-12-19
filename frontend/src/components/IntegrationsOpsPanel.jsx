@@ -165,19 +165,19 @@ export default function IntegrationsOpsPanel({ project, environments, onAuditRec
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+    <div className="stack-lg">
       <section className="card" aria-label="Code to config coverage scanner">
-        <div className="matrix-toolbar">
+        <div className="panel-header">
           <div>
-            <h2 style={{ margin: 0, fontSize: '1.1rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-              <Code2 size={18} color="#38bdf8" /> Code-to-Config Coverage Scanner (EnvRadar-style)
+            <h2 className="panel-title row-inline">
+              <Code2 size={16} style={{ color: 'var(--accent)' }} /> Code-to-Config Coverage Scanner (EnvRadar-style)
             </h2>
-            <div className="muted" style={{ fontSize: '0.82rem' }}>
+            <div className="panel-sub">
               Detect <code>process.env.*</code> / <code>import.meta.env.*</code> / <code>os.getenv()</code> keys used in source code that are missing in prod
             </div>
           </div>
 
-          <div className="filter-group">
+          <div className="segmented-control">
             <button
               type="button"
               className={`filter-pill ${scanMode === 'snippets' ? 'active' : ''}`}
@@ -201,7 +201,7 @@ export default function IntegrationsOpsPanel({ project, environments, onAuditRec
               <label htmlFor="scan-dir">Workspace Directory (relative to repo root)</label>
               <input
                 id="scan-dir"
-                className="input"
+                className="input mono"
                 value={scanDir}
                 onChange={(e) => setScanDir(e.target.value)}
               />
@@ -220,14 +220,14 @@ export default function IntegrationsOpsPanel({ project, environments, onAuditRec
           )}
 
           <button type="submit" className="btn btn-primary" disabled={scanningCode}>
-            <Play size={15} /> {scanningCode ? 'Scanning…' : 'Run Code-to-Config Scan'}
+            <Play size={14} /> {scanningCode ? 'Scanning…' : 'Run Code-to-Config Scan'}
           </button>
         </form>
 
         {codeError && <div className="alert alert-error" style={{ marginTop: '0.75rem' }}>{codeError}</div>}
 
         {codeResult && (
-          <div style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+          <div className="stack-md" style={{ marginTop: '1rem' }}>
             <div className="chips">
               <span className="chip">{codeResult.scannedFiles} file(s) scanned</span>
               <span className="chip">{codeResult.referencedKeysCount} env keys referenced in code</span>
@@ -255,11 +255,11 @@ export default function IntegrationsOpsPanel({ project, environments, onAuditRec
             )}
 
             {codeResult.findings.length > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+              <div className="list-stack">
                 {codeResult.findings.map((f, idx) => (
-                  <div key={idx} className="card-subtle">
+                  <div key={idx} className="list-row">
                     <span className={`sev-badge sev-${f.severity}`} style={{ marginRight: '0.5rem' }}>{f.severity}</span>
-                    <strong style={{ fontFamily: 'var(--font-mono)' }}>{f.key}</strong> — {f.message}
+                    <strong className="mono">{f.key}</strong> — {f.message}
                   </div>
                 ))}
               </div>
@@ -270,24 +270,24 @@ export default function IntegrationsOpsPanel({ project, environments, onAuditRec
 
       <div className="grid-2">
         <section className="card" aria-label="Scheduled drift monitor and alerts">
-          <div className="matrix-toolbar">
+          <div className="panel-header">
             <div>
-              <h2 style={{ margin: 0, fontSize: '1.08rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-                <BellRing size={17} color="#fbbf24" /> Drift Monitor & Signed Webhook Alerts
+              <h2 className="panel-title row-inline">
+                <BellRing size={16} style={{ color: 'var(--diff)' }} /> Drift Monitor & Signed Webhook Alerts
               </h2>
-              <div className="muted" style={{ fontSize: '0.8rem' }}>
+              <div className="panel-sub">
                 Generates HMAC-SHA256 signed alert payloads (zero raw secrets) and records audit alerts
               </div>
             </div>
           </div>
 
           <div className="form-row">
-            <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+            <label className="checkbox-row">
               <input type="checkbox" checked={monEnabled} onChange={(e) => setMonEnabled(e.target.checked)} />
               <span>Enable background monitor policy</span>
             </label>
           </div>
-          <div className="grid-2" style={{ gridTemplateColumns: '1fr 2fr', gap: '0.6rem' }}>
+          <div className="form-grid-1-2">
             <div className="form-row">
               <label htmlFor="mon-int">Interval (min)</label>
               <input id="mon-int" type="number" min="1" className="input" value={monInterval} onChange={(e) => setMonInterval(Number(e.target.value))} />
@@ -298,7 +298,7 @@ export default function IntegrationsOpsPanel({ project, environments, onAuditRec
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap' }}>
+          <div className="row-actions">
             <button type="button" className="btn" onClick={handleSaveMonitor} disabled={savingMon}>
               <Save size={14} /> {savingMon ? 'Saving…' : 'Save Monitor Config'}
             </button>
@@ -311,7 +311,7 @@ export default function IntegrationsOpsPanel({ project, environments, onAuditRec
           {monError && <div className="alert alert-error" style={{ marginTop: '0.75rem' }}>{monError}</div>}
 
           {monResult && (
-            <div style={{ marginTop: '0.85rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+            <div className="stack-sm" style={{ marginTop: '0.85rem' }}>
               <div className={`alert ${monResult.status === 'ALERT' ? 'alert-warn' : 'alert-ok'}`}>
                 Status: <strong>{monResult.status}</strong> · {monResult.payload.highCount} HIGH finding(s) · Signature: <code>{monResult.signature.slice(0, 16)}…</code>
               </div>
@@ -321,12 +321,12 @@ export default function IntegrationsOpsPanel({ project, environments, onAuditRec
         </section>
 
         <section className="card" aria-label="Live runtime drift probe">
-          <div className="matrix-toolbar">
+          <div className="panel-header">
             <div>
-              <h2 style={{ margin: 0, fontSize: '1.08rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-                <Radio size={17} color="#22c55e" /> Live Runtime Drift Probe
+              <h2 className="panel-title row-inline">
+                <Radio size={16} style={{ color: 'var(--ok)' }} /> Live Runtime Drift Probe
               </h2>
-              <div className="muted" style={{ fontSize: '0.8rem' }}>
+              <div className="panel-sub">
                 Compare running container/service env metadata or HMAC hashes against your stored snapshot
               </div>
             </div>
@@ -343,9 +343,9 @@ export default function IntegrationsOpsPanel({ project, environments, onAuditRec
             </div>
 
             <div className="form-row">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <div className="row-between" style={{ marginBottom: '0.25rem' }}>
                 <label htmlFor="live-json">Simulated Runtime Env Payload (JSON)</label>
-                <div style={{ display: 'flex', gap: '0.35rem' }}>
+                <div className="row-actions">
                   <button
                     type="button"
                     className="btn btn-sm"
@@ -387,16 +387,18 @@ export default function IntegrationsOpsPanel({ project, environments, onAuditRec
           {liveError && <div className="alert alert-error" style={{ marginTop: '0.75rem' }}>{liveError}</div>}
 
           {liveResult && (
-            <div style={{ marginTop: '0.85rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+            <div className="stack-sm" style={{ marginTop: '0.85rem' }}>
               <div className={`alert ${liveResult.inSync ? 'alert-ok' : 'alert-warn'}`}>
                 Compared against <strong>{liveResult.environment} v{liveResult.snapshotVersion}</strong>: {liveResult.inSyncCount}/{liveResult.totalKeys} in sync ({liveResult.driftCount} drift item(s))
               </div>
-              {liveResult.diffs.slice(0, 6).map((d, idx) => (
-                <div key={idx} className="card-subtle" style={{ fontSize: '0.82rem' }}>
-                  <span className="chip" style={{ marginRight: '0.45rem' }}>{d.status}</span>
-                  <strong style={{ fontFamily: 'var(--font-mono)' }}>{d.key}</strong> — {d.detail}
-                </div>
-              ))}
+              <div className="list-stack">
+                {liveResult.diffs.slice(0, 6).map((d, idx) => (
+                  <div key={idx} className="list-row" style={{ fontSize: '0.82rem' }}>
+                    <span className="chip mono" style={{ marginRight: '0.45rem' }}>{d.status}</span>
+                    <strong className="mono">{d.key}</strong> — {d.detail}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </section>

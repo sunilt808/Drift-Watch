@@ -1,9 +1,11 @@
 const YAML = require('yaml');
 const { normalizeFormat } = require('../parsers/detectFormat');
 const { compareEntries } = require('./diff');
+const { setNestedValue } = require('./patchPreserve');
 
 /**
  * Set a nested dot/bracket key path inside an object for structured JSON/YAML patches.
+ * Delegates to the shared safe path setter (blocking __proto__, constructor, prototype).
  *
  * @param {object} root
  * @param {string} pathStr
@@ -13,20 +15,7 @@ function setNestedPath(root, pathStr, value) {
   if (/\.length$/.test(pathStr)) {
     return;
   }
-  const cleanSegments = pathStr
-    .replace(/\[(\d+)\]/g, '.$1')
-    .split('.')
-    .filter(Boolean);
-
-  let curr = root;
-  for (let i = 0; i < cleanSegments.length - 1; i += 1) {
-    const seg = cleanSegments[i];
-    if (typeof curr[seg] !== 'object' || curr[seg] === null) {
-      curr[seg] = {};
-    }
-    curr = curr[seg];
-  }
-  curr[cleanSegments[cleanSegments.length - 1]] = value;
+  setNestedValue(root, pathStr, value);
 }
 
 /**

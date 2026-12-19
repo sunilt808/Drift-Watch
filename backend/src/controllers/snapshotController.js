@@ -1,6 +1,14 @@
 const snapshotService = require('../services/snapshotService');
 const projectService = require('../services/projectService');
 const driftService = require('../services/driftService');
+const trendsService = require('../services/trendsService');
+const { publishProjectEvent } = require('../services/eventBus');
+const { computePairSyncScore } = require('../engine/score');
+const {
+  evaluatePromotionGate,
+  evaluateSnapshotPolicyBundle
+} = require('../engine/gate');
+const Snapshot = require('../models/Snapshot');
 const { detectFormatFromFilename } = require('../parsers/detectFormat');
 const {
   objectIdSchema,
@@ -56,11 +64,66 @@ function createSnapshotController(hashPepper) {
       const { project, latestSnapshots } = await projectService.getProjectById(projectId);
       const shouldEnforce = enforceQuery || Boolean(project.gatePolicy?.enforceOnUpload);
 
-      if (shouldEnforce) {
-        const baselineCandidate =
-          String(req.query.baseline || req.body?.baseline || '').trim() ||
-          project.environments.find((env) => env !== environment && Boolean(latestSnapshots[env]));
+      const baselineCandidate =
+        String(req.query.baseline || req.body?.baseline || '').trim() ||
+        project.environments.find((env) => env !== environment && Boolean(latestSnapshots[env]));
 
+      // Compute pairwise score vs baseline and update trend samples safely
+      let baselineScore = null;
+      let gateVerdict = null;
+      let latestFullMap = null;
+
+      if (baselineCandidate && baselineCandidate !== environment && latestSnapshots[baselineCandidate]) {
+        const activeEnvs = project.environments.filter((env) => Boolean(latestSnapshots[env]));
+        const snaps = await Promise.all(
+          activeEnvs.map(async (env) => [
+            env,
+            env === environment && snapshot.entries
+              ? snapshot
+              : await Snapshot.findOne({ projectId: project._id, environment: env })
+                  .sort({ version: -1 })
+                  .lean()
+          ])
+        );
+        latestFullMap = Object.fromEntries(snaps);
+
+        if (latestFullMap[environment] && latestFullMap[baselineCandidate]) {
+          const policyBundle = evaluateSnapshotPolicyBundle({
+            snapMap: latestFullMap,
+            environments: activeEnvs,
+            aliases: project.aliases,
+            ignoredKeys: project.ignoredKeys,
+            contractRules: project.contractRules,
+            bannedRules: project.bannedRules,
+            findingStates: project.findingStates
+          });
+          const pairMetrics = computePairSyncScore(
+            policyBundle.entriesByEnv[environment],
+            policyBundle.entriesByEnv[baselineCandidate]
+          );
+          baselineScore = {
+            pair: `${environment} vs ${baselineCandidate}`,
+            target: environment,
+            baseline: baselineCandidate,
+            ...pairMetrics
+          };
+          const previewGate = evaluatePromotionGate({
+            targetEnv: environment,
+            baselineEnv: baselineCandidate,
+            targetEntries: policyBundle.entriesByEnv[environment],
+            baselineEntries: policyBundle.entriesByEnv[baselineCandidate],
+            findings: policyBundle.activeFindings,
+            policy: project.gatePolicy || {}
+          });
+          gateVerdict = {
+            status: previewGate.status,
+            syncScore: previewGate.syncScore,
+            failedChecks: previewGate.summary.failedChecks
+          };
+        }
+      }
+
+      if (shouldEnforce) {
         if (baselineCandidate && baselineCandidate !== environment && latestSnapshots[baselineCandidate]) {
           const gate = await driftService.runPromotionGate({
             projectId,
@@ -68,21 +131,71 @@ function createSnapshotController(hashPepper) {
             baseline: baselineCandidate,
             actor: req.actorName
           });
+          gateVerdict = {
+            status: gate.status,
+            syncScore: gate.syncScore,
+            failedChecks: gate.summary.failedChecks
+          };
+          if (latestFullMap) {
+            await trendsService.recordScoreSamplesForSnapshot({
+              project,
+              latestMap: latestFullMap,
+              activeSnapshot: snapshot,
+              gateStatus: gate.status
+            });
+          }
           if (gate.status === 'BLOCKED') {
             throw new AppError(
               422,
               'GATE_BLOCKED',
               `Snapshot saved as v${snapshot.version}, but promotion gate against "${baselineCandidate}" is BLOCKED.`,
-              { snapshot: serializeSnapshotSummary(snapshot), gate, deduplicated }
+              { snapshot: serializeSnapshotSummary(snapshot), gate, gateVerdict, score: baselineScore, deduplicated }
             );
           }
-          return res
-            .status(httpStatus)
-            .json({ snapshot: serializeSnapshotSummary(snapshot), gate, deduplicated });
+          if (baselineScore) {
+            publishProjectEvent(project._id, 'drift.changed', {
+              environment,
+              baseline: baselineCandidate,
+              target: environment,
+              score: baselineScore.score,
+              status: gateVerdict.status
+            });
+          }
+          return res.status(httpStatus).json({
+            snapshot: serializeSnapshotSummary(snapshot),
+            gate,
+            gateVerdict,
+            score: baselineScore,
+            deduplicated
+          });
         }
       }
 
-      res.status(httpStatus).json({ snapshot: serializeSnapshotSummary(snapshot), deduplicated });
+      if (latestFullMap) {
+        await trendsService.recordScoreSamplesForSnapshot({
+          project,
+          latestMap: latestFullMap,
+          activeSnapshot: snapshot,
+          gateStatus: gateVerdict?.status || 'UNKNOWN'
+        });
+      }
+
+      if (baselineScore) {
+        publishProjectEvent(project._id, 'drift.changed', {
+          environment,
+          baseline: baselineCandidate,
+          target: environment,
+          score: baselineScore.score,
+          status: gateVerdict?.status || 'UNKNOWN'
+        });
+      }
+
+      res.status(httpStatus).json({
+        snapshot: serializeSnapshotSummary(snapshot),
+        deduplicated,
+        score: baselineScore,
+        gateVerdict
+      });
     } catch (err) {
       if (req.file) {
         req.file.buffer = null;

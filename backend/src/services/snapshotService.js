@@ -2,7 +2,9 @@ const crypto = require('crypto');
 const Project = require('../models/Project');
 const Snapshot = require('../models/Snapshot');
 const AuditEvent = require('../models/AuditEvent');
+const { publishProjectEvent } = require('./eventBus');
 const { parseConfig } = require('../parsers');
+const { resolveCanonicalFormat } = require('../parsers/detectFormat');
 const { flattenConfig } = require('../parsers/flatten');
 const { classifyEntry } = require('../security/classify');
 const { computeFingerprint } = require('../security/hmac');
@@ -55,7 +57,8 @@ async function createSnapshot({
     );
   }
 
-  const parsed = parseConfig(rawContent, format);
+  const resolvedFormat = resolveCanonicalFormat(format, rawContent);
+  const parsed = parseConfig(rawContent, resolvedFormat);
   const forcedSecrets = new Set(parsed.forcedSecretKeys || []);
   const flattened = flattenConfig(parsed.data, { typeInferred: parsed.typeInferred });
   const warnings = [...parsed.warnings, ...flattened.warnings];
@@ -153,6 +156,12 @@ async function createSnapshot({
         }
       });
       snapshot._deduplicated = false;
+      publishProjectEvent(project._id, 'snapshot.created', {
+        environment: envName,
+        version: nextVersion,
+        deduplicated: false,
+        actor
+      });
       return snapshot;
     } catch (err) {
       if (err && err.code === 11000 && attempt < maxAttempts) {

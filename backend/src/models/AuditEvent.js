@@ -62,5 +62,6 @@ const auditEventSchema = new mongoose.Schema(
 );
 
 auditEventSchema.index({ projectId: 1, createdAt: -1 });
+auditEventSchema.index({ eventType: 1, createdAt: -1 });
 
 module.exports = mongoose.model('AuditEvent', auditEventSchema);

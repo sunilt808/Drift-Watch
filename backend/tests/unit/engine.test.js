@@ -6,9 +6,10 @@ const { classifyEntry } = require('../../src/security/classify');
 const { computeFingerprint, generateProjectHashKey } = require('../../src/security/hmac');
 const { maskSecret } = require('../../src/security/mask');
 const { buildDriftMatrix, compareSnapshotVersions } = require('../../src/engine/diff');
-const { computePairSyncScore, computeAllPairScores } = require('../../src/engine/score');
+const { computePairSyncScore, computeAllPairScores, simulateFixImpact } = require('../../src/engine/score');
 const { evaluateFindings } = require('../../src/engine/rules');
 const { generateFixPatch } = require('../../src/engine/patch');
+const { buildDeterministicHealPlan, simulatePostHeal } = require('../../src/engine/heal');
 
 const PEPPER = 'golden-test-pepper-at-least-32-chars';
 
@@ -160,5 +161,38 @@ describe('core diff, score, findings, and patch engine (golden dataset)', () => 
     expect(cmp.counts.removed).toBe(1);
     expect(JSON.stringify(cmp)).not.toContain('CANARY');
     expect(JSON.stringify(cmp)).not.toContain('"fingerprint":');
+  });
+
+  test('T4: simulateFixImpact accurately counts adopted baseline secrets without exposing raw secrets or fingerprints', () => {
+    // Golden prod vs staging: 14 keys, 2 identical, 8 diff, 1 mismatch, 3 missing => (2 + 4)/14 = 42.9%
+    // Adopting missing secret STRIPE_WEBHOOK_SECRET makes 3 identical => (3 + 4)/14 = 50.0%
+    const simSecretOnly = simulateFixImpact({
+      targetEntries: entriesByEnv.prod,
+      baselineEntries: entriesByEnv.staging,
+      adoptKeys: ['STRIPE_WEBHOOK_SECRET'],
+      alignKeys: []
+    });
+    expect(simSecretOnly.beforeScore).toBe(42.9);
+    expect(simSecretOnly.projectedScore).toBe(50.0);
+    expect(JSON.stringify(simSecretOnly)).not.toContain('CANARY');
+    expect(JSON.stringify(simSecretOnly)).not.toContain('fingerprint');
+
+    // Adopting all safe non-secret keys matches simulatePostHeal output from buildDeterministicHealPlan
+    const { rows } = buildDriftMatrix(entriesByEnv, environments);
+    const { findings } = evaluateFindings({ rows, entriesByEnv, environments });
+    const detPlan = buildDeterministicHealPlan({
+      targetEnv: 'prod',
+      baselineEnv: 'staging',
+      targetEntries: entriesByEnv.prod,
+      baselineEntries: entriesByEnv.staging,
+      findings,
+      gateResult: { syncScore: 42.9 }
+    });
+    const postHeal = simulatePostHeal({
+      targetEntries: entriesByEnv.prod,
+      baselineEntries: entriesByEnv.staging,
+      proposedActions: detPlan.proposedActions
+    });
+    expect(postHeal.afterScore).toBeGreaterThan(42.9);
   });
 });

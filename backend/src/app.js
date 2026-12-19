@@ -11,6 +11,7 @@ const { notFoundHandler, errorHandler } = require('./middleware/errorHandler');
 const { requestContextMiddleware, getRuntimeMetrics } = require('./middleware/requestContext');
 const { createActorContextMiddleware } = require('./middleware/rbac');
 const { createApiRateLimiter } = require('./middleware/upload');
+const { buildOpenApiSpec, renderDocsHtml } = require('./openapi/spec');
 const { AppError } = require('./utils/errors');
 
 /**
@@ -36,7 +37,12 @@ function createApp(config) {
 
   // Structured JSON logging with requestId — never logs request bodies or file buffers
   app.use(requestContextMiddleware(config.nodeEnv));
-  app.use(createActorContextMiddleware(config.apiTokens || []));
+  app.use(
+    createActorContextMiddleware(config.apiTokens || [], {
+      nodeEnv: config.nodeEnv,
+      ingestTokens: config.ingestTokens || []
+    })
+  );
   app.use('/api', createApiRateLimiter(config.nodeEnv));
   app.use(express.json({ limit: '250kb' }));
 
@@ -44,9 +50,20 @@ function createApp(config) {
     res.json({
       status: 'ok',
       db: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
-      authMode: (config.apiTokens || []).length > 0 ? 'token' : 'local-demo',
+      authMode:
+        (config.apiTokens || []).length > 0 || (config.ingestTokens || []).length > 0
+          ? 'token'
+          : 'local-demo',
       timestamp: new Date().toISOString()
     });
+  });
+
+  app.get('/api/openapi.json', (_req, res) => {
+    res.json(buildOpenApiSpec());
+  });
+
+  app.get('/api/docs', (_req, res) => {
+    res.type('text/html; charset=utf-8').send(renderDocsHtml());
   });
 
   app.get('/api/ready', (_req, res) => {
@@ -57,16 +74,20 @@ function createApp(config) {
     });
   });
 
-  app.get('/api/metrics', async (_req, res, next) => {
+  app.get('/api/metrics', async (req, res, next) => {
     try {
       const dbReady = mongoose.connection.readyState === 1;
+      const rawDays = Number.parseInt(String(req.query.days || '30'), 10);
+      const windowDays = Number.isFinite(rawDays) ? Math.min(90, Math.max(1, rawDays)) : 30;
+      const sinceDate = new Date(Date.now() - windowDays * 86400 * 1000);
+
       const [
         projectsCount,
         snapshotsCount,
         auditEventsCount,
         gateBlockedCount,
         gatePassedCount,
-        healEvents
+        healAggRows
       ] = dbReady
         ? await Promise.all([
             Project.countDocuments(),
@@ -74,82 +95,126 @@ function createApp(config) {
             AuditEvent.countDocuments(),
             AuditEvent.countDocuments({ eventType: 'GATE_BLOCKED' }),
             AuditEvent.countDocuments({ eventType: 'GATE_PASSED' }),
-            AuditEvent.find({ eventType: 'CI_HEAL_ANALYZED' }).select('metadata').lean()
+            AuditEvent.aggregate([
+              {
+                $match: {
+                  eventType: 'CI_HEAL_ANALYZED',
+                  createdAt: { $gte: sinceDate }
+                }
+              },
+              {
+                $group: {
+                  _id: null,
+                  totalRuns: { $sum: 1 },
+                  autoRerunFlake: {
+                    $sum: { $cond: [{ $eq: ['$metadata.decision', 'AUTO_RERUN_FLAKE'] }, 1, 0] }
+                  },
+                  safeAutofixPr: {
+                    $sum: { $cond: [{ $eq: ['$metadata.decision', 'SAFE_AUTOFIX_PR'] }, 1, 0] }
+                  },
+                  geminiRuns: {
+                    $sum: { $cond: [{ $eq: ['$metadata.mode', 'gemini-api'] }, 1, 0] }
+                  },
+                  estimatedCostUsd: {
+                    $sum: { $ifNull: ['$metadata.estimatedCostUsd', 0] }
+                  },
+                  accurateCount: {
+                    $sum: { $cond: [{ $eq: ['$metadata.outcome', 'accurate'] }, 1, 0] }
+                  },
+                  falsePositiveCount: {
+                    $sum: { $cond: [{ $eq: ['$metadata.outcome', 'false_positive'] }, 1, 0] }
+                  },
+                  prMergedCount: {
+                    $sum: { $cond: [{ $eq: ['$metadata.outcome', 'pr_merged'] }, 1, 0] }
+                  },
+                  rerunResolvedCount: {
+                    $sum: { $cond: [{ $eq: ['$metadata.outcome', 'rerun_resolved'] }, 1, 0] }
+                  }
+                }
+              }
+            ])
           ])
         : [0, 0, 0, 0, 0, []];
 
+      const agg = healAggRows[0] || {};
+      const totalRuns = agg.totalRuns || 0;
+      const autoRerunFlake = agg.autoRerunFlake || 0;
+      const safeAutofixPr = agg.safeAutofixPr || 0;
+      const geminiRuns = agg.geminiRuns || 0;
+      const accurateCount = agg.accurateCount || 0;
+      const falsePositiveCount = agg.falsePositiveCount || 0;
+      const prMergedCount = agg.prMergedCount || 0;
+      const rerunResolvedCount = agg.rerunResolvedCount || 0;
+      const feedbackTotal =
+        accurateCount + falsePositiveCount + prMergedCount + rerunResolvedCount;
+
       const ciHealMetrics = {
-        totalRuns: healEvents.length,
-        autoRerunFlake: 0,
-        safeAutofixPr: 0,
-        commentTicketOnly: 0,
-        geminiRuns: 0,
-        fallbackRuns: 0,
-        estimatedCostUsd: 0,
+        windowDays,
+        totalRuns,
+        autoRerunFlake,
+        safeAutofixPr,
+        commentTicketOnly: Math.max(0, totalRuns - autoRerunFlake - safeAutofixPr),
+        geminiRuns,
+        fallbackRuns: Math.max(0, totalRuns - geminiRuns),
+        estimatedCostUsd: Number(Number(agg.estimatedCostUsd || 0).toFixed(6)),
         outcomes: {
-          accurateCount: 0,
-          falsePositiveCount: 0,
-          prMergedCount: 0,
-          rerunResolvedCount: 0,
-          feedbackTotal: 0
+          accurateCount,
+          falsePositiveCount,
+          prMergedCount,
+          rerunResolvedCount,
+          feedbackTotal
         },
-        rcaAccuracyRate: null,
-        falseFixRate: null,
-        rerunResolveRate: null
+        rcaAccuracyRate:
+          feedbackTotal > 0
+            ? Number(((accurateCount + prMergedCount + rerunResolvedCount) / feedbackTotal).toFixed(3))
+            : null,
+        falseFixRate:
+          feedbackTotal > 0 ? Number((falsePositiveCount / feedbackTotal).toFixed(3)) : null,
+        rerunResolveRate:
+          autoRerunFlake > 0 ? Number((rerunResolvedCount / autoRerunFlake).toFixed(3)) : null
       };
-      for (const ev of healEvents) {
-        const m = ev.metadata || {};
-        if (m.decision === 'AUTO_RERUN_FLAKE') ciHealMetrics.autoRerunFlake += 1;
-        else if (m.decision === 'SAFE_AUTOFIX_PR') ciHealMetrics.safeAutofixPr += 1;
-        else ciHealMetrics.commentTicketOnly += 1;
-        if (m.mode === 'gemini-api') ciHealMetrics.geminiRuns += 1;
-        else ciHealMetrics.fallbackRuns += 1;
-        ciHealMetrics.estimatedCostUsd += Number(m.estimatedCostUsd || 0);
 
-        if (m.outcome === 'accurate') {
-          ciHealMetrics.outcomes.accurateCount += 1;
-          ciHealMetrics.outcomes.feedbackTotal += 1;
-        } else if (m.outcome === 'false_positive') {
-          ciHealMetrics.outcomes.falsePositiveCount += 1;
-          ciHealMetrics.outcomes.feedbackTotal += 1;
-        } else if (m.outcome === 'pr_merged') {
-          ciHealMetrics.outcomes.prMergedCount += 1;
-          ciHealMetrics.outcomes.feedbackTotal += 1;
-        } else if (m.outcome === 'rerun_resolved') {
-          ciHealMetrics.outcomes.rerunResolvedCount += 1;
-          ciHealMetrics.outcomes.feedbackTotal += 1;
-        }
-      }
-      ciHealMetrics.estimatedCostUsd = Number(ciHealMetrics.estimatedCostUsd.toFixed(6));
-      if (ciHealMetrics.outcomes.feedbackTotal > 0) {
-        const positive =
-          ciHealMetrics.outcomes.accurateCount +
-          ciHealMetrics.outcomes.prMergedCount +
-          ciHealMetrics.outcomes.rerunResolvedCount;
-        ciHealMetrics.rcaAccuracyRate = Number(
-          (positive / ciHealMetrics.outcomes.feedbackTotal).toFixed(3)
-        );
-        ciHealMetrics.falseFixRate = Number(
-          (ciHealMetrics.outcomes.falsePositiveCount / ciHealMetrics.outcomes.feedbackTotal).toFixed(3)
-        );
-      }
-      if (ciHealMetrics.autoRerunFlake > 0) {
-        ciHealMetrics.rerunResolveRate = Number(
-          (ciHealMetrics.outcomes.rerunResolvedCount / ciHealMetrics.autoRerunFlake).toFixed(3)
-        );
-      }
-
-      res.json({
+      const payload = {
         ...getRuntimeMetrics(),
         db: dbReady ? 'connected' : 'disconnected',
-        authMode: (config.apiTokens || []).length > 0 ? 'token' : 'local-demo',
+        authMode:
+        (config.apiTokens || []).length > 0 || (config.ingestTokens || []).length > 0
+          ? 'token'
+          : 'local-demo',
+        windowDays,
         projectsCount,
         snapshotsCount,
         auditEventsCount,
         gateBlockedCount,
         gatePassedCount,
         ciHealMetrics
-      });
+      };
+
+      if (String(req.query.format || '').toLowerCase() === 'prometheus') {
+        const promLines = [
+          '# HELP driftwatch_projects_total Total monitored projects',
+          '# TYPE driftwatch_projects_total gauge',
+          `driftwatch_projects_total ${projectsCount}`,
+          '# HELP driftwatch_snapshots_total Total immutable config snapshots',
+          '# TYPE driftwatch_snapshots_total gauge',
+          `driftwatch_snapshots_total ${snapshotsCount}`,
+          '# HELP driftwatch_gate_blocked_total Total blocked promotion gates',
+          '# TYPE driftwatch_gate_blocked_total counter',
+          `driftwatch_gate_blocked_total ${gateBlockedCount}`,
+          '# HELP driftwatch_gate_passed_total Total passed promotion gates',
+          '# TYPE driftwatch_gate_passed_total counter',
+          `driftwatch_gate_passed_total ${gatePassedCount}`,
+          '# HELP driftwatch_ci_heal_runs_total Bounded window CI healer runs',
+          '# TYPE driftwatch_ci_heal_runs_total gauge',
+          `driftwatch_ci_heal_runs_total{window_days="${windowDays}"} ${ciHealMetrics.totalRuns}`,
+          '# HELP driftwatch_ci_heal_cost_usd Estimated CI healer Gemini spend in window',
+          '# TYPE driftwatch_ci_heal_cost_usd gauge',
+          `driftwatch_ci_heal_cost_usd{window_days="${windowDays}"} ${ciHealMetrics.estimatedCostUsd}`
+        ];
+        return res.type('text/plain; version=0.0.4; charset=utf-8').send(`${promLines.join('\n')}\n`);
+      }
+
+      res.json(payload);
     } catch (err) {
       next(err);
     }

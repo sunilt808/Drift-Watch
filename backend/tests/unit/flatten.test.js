@@ -50,4 +50,12 @@ describe('flattenConfig', () => {
     }
     expect(() => flattenConfig(deep)).toThrow(ParseError);
   });
+
+  test('T12: omits empty object {} with warning rather than coercing to empty string leaf', () => {
+    const res = flattenConfig({ featureFlags: {}, realEmpty: '' }, { typeInferred: false });
+    expect(res.entries).toEqual([
+      { path: 'realEmpty', type: 'string', typeInferred: false, value: '' }
+    ]);
+    expect(res.warnings.some((w) => w.includes('Empty object "{}" at "featureFlags"'))).toBe(true);
+  });
 });

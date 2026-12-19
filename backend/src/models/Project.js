@@ -53,7 +53,8 @@ const gatePolicySchema = new mongoose.Schema(
     blockOnMediumInTarget: { type: Boolean, default: false },
     blockOnSecretReuse: { type: Boolean, default: true },
     enforceOnUpload: { type: Boolean, default: false },
-    requiredKeys: { type: [String], default: [] }
+    requiredKeys: { type: [String], default: [] },
+    secretMaxAgeDays: { type: Number, default: 90, min: 1, max: 3650 }
   },
   { _id: false }
 );

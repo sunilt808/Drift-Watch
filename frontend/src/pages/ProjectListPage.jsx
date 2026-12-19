@@ -9,16 +9,111 @@ import {
   Layers,
   Lock,
   Activity,
-  Shuffle
+  Shuffle,
+  Rocket,
+  UploadCloud,
+  ShieldCheck,
+  Wrench,
+  Terminal,
+  Copy,
+  Check,
+  GitCompare
 } from 'lucide-react';
 import {
   listProjects,
   createProject,
   deleteProject,
   listDemoDatasets,
-  seedDemoProject
+  seedDemoProject,
+  copyTextSafe
 } from '../api/client';
 import { useToast } from '../hooks/useToast';
+import QuickDiffSandbox from '../components/QuickDiffSandbox';
+
+const SAMPLE_BLUEPRINTS = [
+  {
+    dataset: 'payments-api',
+    title: 'Payments API',
+    accentClass: 'blueprint-card-rose',
+    badgeClass: 'sev-badge sev-HIGH',
+    badgeText: '42.9% Sync · Gate Blocked',
+    formats: [
+      { label: '.env', cls: 'env-fmt-env' },
+      { label: '.yaml', cls: 'env-fmt-yaml' },
+      { label: '.json', cls: 'env-fmt-json' }
+    ],
+    summary:
+      'Detects DEBUG=true, unencrypted http:// endpoints, and missing STRIPE_WEBHOOK_SECRET before prod release.',
+    ctaLabel: 'Launch Payments API'
+  },
+  {
+    dataset: 'auth-gateway',
+    title: 'Auth Gateway',
+    accentClass: 'blueprint-card-amber',
+    badgeClass: 'sev-badge sev-MEDIUM',
+    badgeText: 'Secret Reuse Trap',
+    formats: [
+      { label: 'OAuth2', cls: 'env-fmt-json' },
+      { label: 'Redis', cls: 'env-fmt-yaml' },
+      { label: 'Rate Limit', cls: 'env-fmt-env' }
+    ],
+    summary:
+      'Catches shared JWT_SECRET across dev and prod via HMAC-SHA256 matching alongside TLS and Redis drift.',
+    ctaLabel: 'Launch Auth Gateway'
+  },
+  {
+    dataset: 'ml-inference-worker',
+    title: 'ML Inference Worker',
+    accentClass: 'blueprint-card-indigo',
+    badgeClass: 'sev-badge sev-TYPE',
+    badgeText: 'K8s Manifest Sniff',
+    formats: [
+      { label: 'ConfigMap', cls: 'env-fmt-k8s' },
+      { label: 'Secret', cls: 'env-fmt-k8s' },
+      { label: 'YAML', cls: 'env-fmt-yaml' }
+    ],
+    summary:
+      'Parses Kubernetes kind: Secret stringData/binaryData manifests and enforces REPLICAS contract thresholds.',
+    ctaLabel: 'Launch ML Worker'
+  }
+];
+
+const PIPELINE_STEPS = [
+  {
+    icon: UploadCloud,
+    wellClass: 'icon-sky',
+    title: '1. Multi-Format & K8s Ingest',
+    detail: 'Parse .env, JSON, YAML, and Kubernetes ConfigMap/Secret manifests in memory.'
+  },
+  {
+    icon: Lock,
+    wellClass: 'icon-cyan',
+    title: '2. HMAC-SHA256 Zero-Secret Matrix',
+    detail: 'Fingerprint secret values with per-project HMAC keys; never store plaintext secrets.'
+  },
+  {
+    icon: ShieldCheck,
+    wellClass: 'icon-indigo',
+    title: '3. Promotion Gate & Self-Healer',
+    detail: 'Block HIGH severity drift, secret reuse, or banned values in CI and triage root causes.'
+  },
+  {
+    icon: Wrench,
+    wellClass: 'icon-emerald',
+    title: '4. AST-Safe <REPLACE_ME> Patches',
+    detail: 'Generate multi-format remediation patches with type alignment and score simulation.'
+  }
+];
+
+const CLI_GATE_COMMAND =
+  'node backend/bin/driftwatch.js scan --base sample-data/staging.yaml --target sample-data/prod.json --contract sample-data/driftwatch.schema.json --fail-on high';
+
+const CLI_PREVIEW_LINES = [
+  { type: 'comment', text: '# Zero-DB CI Gate check across staging YAML & prod JSON' },
+  { type: 'kv', text: 'node backend/bin/driftwatch.js scan \\' },
+  { type: 'kv', text: '  --base sample-data/staging.yaml --target sample-data/prod.json \\' },
+  { type: 'kv', text: '  --contract sample-data/driftwatch.schema.json --fail-on high' }
+];
 
 export default function ProjectListPage({ onProjectsChange }) {
   const navigate = useNavigate();
@@ -41,9 +136,12 @@ export default function ProjectListPage({ onProjectsChange }) {
   const [selectedDataset, setSelectedDataset] = useState('random');
   const [lastSeededKey, setLastSeededKey] = useState('');
   const [seeding, setSeeding] = useState(false);
+  const [seedingTarget, setSeedingTarget] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const [copiedCli, setCopiedCli] = useState(false);
+  const [overviewMode, setOverviewMode] = useState('overview');
 
   const load = useCallback(async () => {
     try {
@@ -92,26 +190,47 @@ export default function ProjectListPage({ onProjectsChange }) {
     };
   }, [projects]);
 
-  async function handleSeedDemo() {
+  async function launchSample(datasetKey, excludeKey = '', sourceLabel = 'preset') {
     try {
       setSeeding(true);
+      setSeedingTarget(datasetKey);
       setError('');
       const res = await seedDemoProject({
-        dataset: selectedDataset,
-        exclude: selectedDataset === 'random' ? lastSeededKey : ''
+        dataset: datasetKey,
+        exclude: excludeKey
       });
       setLastSeededKey(res.datasetKey || res.project?.name || '');
       if (onProjectsChange) {
         const listRes = await listProjects();
         onProjectsChange(listRes.projects || []);
       }
-      toast.success(`Loaded "${res.project.name}" (${selectedDataset === 'random' ? 'random pick' : 'preset'}) with 3 environment snapshots.`);
+      toast.success(`Loaded "${res.project.name}" (${sourceLabel}) with 3 environment snapshots.`);
       navigate(`/projects/${res.project.id}`);
     } catch (err) {
       setError(err.message);
       toast.error(err.message);
     } finally {
       setSeeding(false);
+      setSeedingTarget('');
+    }
+  }
+
+  async function handleSeedDemo() {
+    await launchSample(
+      selectedDataset,
+      selectedDataset === 'random' ? lastSeededKey : '',
+      selectedDataset === 'random' ? 'random pick' : 'preset'
+    );
+  }
+
+  async function handleCopyCli() {
+    const ok = await copyTextSafe(CLI_GATE_COMMAND);
+    if (ok) {
+      setCopiedCli(true);
+      toast.success('Copied CLI Gate command to clipboard.');
+      setTimeout(() => setCopiedCli(false), 1800);
+    } else {
+      toast.error('Clipboard access blocked by browser.');
     }
   }
 
@@ -186,83 +305,122 @@ export default function ProjectListPage({ onProjectsChange }) {
   }, [projects, searchTerm]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-      <section className="hero-banner">
-        <div style={{ maxWidth: '720px' }}>
-          <h1>Configuration Drift & Secret Hygiene Console</h1>
-          <div className="muted">
-            Audit <code>.env</code>, <code>JSON</code>, and <code>YAML</code> snapshots across environments, quantify Sync Score drift, catch production misconfigurations, and generate safe placeholder patches—with zero raw secrets persisted.
-          </div>
+    <div className="page-stack">
+      <header className="workspace-header">
+        <div className="workspace-header-copy">
+          <h1>Configuration Workspaces</h1>
+          <p className="workspace-subtitle">
+            Compare cross-environment configs, gate high-severity drift, and generate{' '}
+            <code>&lt;REPLACE_ME&gt;</code> patches with zero plaintext secrets.
+          </p>
         </div>
-        <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', alignItems: 'center' }}>
-          <button type="button" className="btn" onClick={() => setShowCreate((v) => !v)}>
-            <Plus size={16} /> {showCreate ? 'Hide Form' : 'New Project'}
+
+        <div className="workspace-header-actions">
+          <div className="sample-control-group">
+            <select
+              aria-label="Sample dataset selector"
+              className="select sample-select"
+              value={selectedDataset}
+              onChange={(e) => setSelectedDataset(e.target.value)}
+            >
+              <option value="random">Random Sample (Rotate All 3)</option>
+              {datasets.map((d) => (
+                <option key={d.key} value={d.key}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleSeedDemo}
+              disabled={seeding}
+            >
+              {selectedDataset === 'random' ? <Shuffle size={15} /> : <Sparkles size={15} />}
+              {seeding && seedingTarget === selectedDataset
+                ? 'Loading Sample...'
+                : selectedDataset === 'random'
+                  ? 'Load Random Sample'
+                  : `Load Sample (${selectedDataset})`}
+            </button>
+          </div>
+          <button type="button" className="btn btn-accent" onClick={() => setShowCreate((v) => !v)}>
+            <Plus size={15} /> {showCreate ? 'Hide Form' : 'New Project'}
           </button>
-          <select
-            aria-label="Sample dataset selector"
-            className="select"
-            style={{ width: 'auto', minWidth: '215px', paddingBlock: '0.48rem' }}
-            value={selectedDataset}
-            onChange={(e) => setSelectedDataset(e.target.value)}
-          >
-            <option value="random">Random Sample (Rotate All 3)</option>
-            {datasets.map((d) => (
-              <option key={d.key} value={d.key}>
-                {d.label}
-              </option>
-            ))}
-          </select>
+        </div>
+      </header>
+
+      <div className="overview-mode-bar" role="group" aria-label="Overview view mode">
+        <div className="segmented-control">
           <button
             type="button"
-            className="btn btn-primary"
-            onClick={handleSeedDemo}
-            disabled={seeding}
+            aria-pressed={overviewMode === 'overview'}
+            className={`filter-pill ${overviewMode === 'overview' ? 'active' : ''}`}
+            onClick={() => setOverviewMode('overview')}
           >
-            {selectedDataset === 'random' ? <Shuffle size={16} /> : <Sparkles size={16} />}
-            {seeding
-              ? 'Loading Sample…'
-              : selectedDataset === 'random'
-                ? 'Load Random Sample'
-                : `Load Sample (${selectedDataset})`}
+            <FolderGit2 size={13} /> Workspaces & Blueprints
+          </button>
+          <button
+            type="button"
+            aria-pressed={overviewMode === 'sandbox'}
+            className={`filter-pill ${overviewMode === 'sandbox' ? 'active' : ''}`}
+            onClick={() => setOverviewMode('sandbox')}
+          >
+            <GitCompare size={13} /> Instant Diff Sandbox
           </button>
         </div>
-      </section>
+        <span className="overview-sandbox-note row-inline">
+          <Lock size={12} style={{ color: 'var(--ok)' }} /> Client-Side Sandbox · Zero DB
+        </span>
+      </div>
 
-      <section className="kpi-grid" aria-label="Workspace metrics">
-        <div className="kpi-card">
-          <div className="kpi-header">
+      {overviewMode === 'sandbox' ? (
+        <QuickDiffSandbox />
+      ) : (
+        <>
+          <section className="metric-ribbon" aria-label="Workspace metrics">
+        <div className="metric-cell metric-cell-sky">
+          <div className="metric-cell-head">
             <span>Projects Monitored</span>
-            <FolderGit2 size={15} color="#38bdf8" />
+            <span className="icon-well icon-sky">
+              <FolderGit2 size={15} />
+            </span>
           </div>
-          <div className="kpi-num">{stats.projectCount}</div>
-          <div className="muted" style={{ fontSize: '0.78rem' }}>Isolated per-project HMAC keys</div>
+          <div className="metric-cell-value">{stats.projectCount}</div>
+          <div className="metric-cell-sub">Isolated per-project HMAC keys</div>
         </div>
 
-        <div className="kpi-card">
-          <div className="kpi-header">
+        <div className="metric-cell metric-cell-indigo">
+          <div className="metric-cell-head">
             <span>Environments Configured</span>
-            <Layers size={15} color="#818cf8" />
+            <span className="icon-well icon-indigo">
+              <Layers size={15} />
+            </span>
           </div>
-          <div className="kpi-num">{stats.totalEnvs}</div>
-          <div className="muted" style={{ fontSize: '0.78rem' }}>Cross-format (.env / YAML / JSON)</div>
+          <div className="metric-cell-value">{stats.totalEnvs}</div>
+          <div className="metric-cell-sub">Cross-format (.env / YAML / JSON)</div>
         </div>
 
-        <div className="kpi-card">
-          <div className="kpi-header">
+        <div className="metric-cell metric-cell-emerald">
+          <div className="metric-cell-head">
             <span>Snapshot Versions</span>
-            <Activity size={15} color="#22c55e" />
+            <span className="icon-well icon-emerald">
+              <Activity size={15} />
+            </span>
           </div>
-          <div className="kpi-num">{stats.totalVersions}</div>
-          <div className="muted" style={{ fontSize: '0.78rem' }}>Immutable versioned records</div>
+          <div className="metric-cell-value">{stats.totalVersions}</div>
+          <div className="metric-cell-sub">Immutable versioned records</div>
         </div>
 
-        <div className="kpi-card">
-          <div className="kpi-header">
+        <div className="metric-cell metric-cell-cyan">
+          <div className="metric-cell-head">
             <span>Secrets HMAC-Protected</span>
-            <Lock size={15} color="#38bdf8" />
+            <span className="icon-well icon-cyan">
+              <Lock size={15} />
+            </span>
           </div>
-          <div className="kpi-num">{stats.totalSecrets}</div>
-          <div className="muted" style={{ fontSize: '0.78rem' }}>Zero plaintext values stored</div>
+          <div className="metric-cell-value">{stats.totalSecrets}</div>
+          <div className="metric-cell-sub">Zero plaintext values stored</div>
         </div>
       </section>
 
@@ -274,7 +432,12 @@ export default function ProjectListPage({ onProjectsChange }) {
 
       {showCreate && (
         <section className="card" aria-label="Create project">
-          <h2 style={{ marginTop: 0, fontSize: '1.08rem' }}>Create New Audit Project</h2>
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title">Create Audit Workspace</h2>
+              <div className="panel-sub">Define environment targets for cross-format drift tracking</div>
+            </div>
+          </div>
           <form onSubmit={handleCreate}>
             <div className="grid-2" style={{ gap: '0.85rem' }}>
               <div className="form-row">
@@ -315,18 +478,18 @@ export default function ProjectListPage({ onProjectsChange }) {
             )}
 
             <button type="submit" className="btn btn-primary" disabled={creating}>
-              <Plus size={16} /> {creating ? 'Creating…' : 'Create Project'}
+              <Plus size={15} /> {creating ? 'Creating…' : 'Create Project'}
             </button>
           </form>
         </section>
       )}
 
       <section className="card" aria-label="Projects list">
-        <div className="matrix-toolbar" style={{ marginBottom: '0.9rem' }}>
+        <div className="panel-header">
           <div>
-            <h2 style={{ margin: 0, fontSize: '1.1rem' }}>Active Audit Workspaces ({projects.length})</h2>
-            <div className="muted" style={{ fontSize: '0.82rem' }}>
-              Select a workspace to inspect its Drift Matrix, Risk Findings, Fix Patch Studio, and Version History
+            <h2 className="panel-title">Active Workspaces ({projects.length})</h2>
+            <div className="panel-sub">
+              Open a workspace to inspect its Drift Matrix, Promotion Gate, Risk Findings, and Fix Studio
             </div>
           </div>
           {projects.length > 0 && (
@@ -345,17 +508,17 @@ export default function ProjectListPage({ onProjectsChange }) {
         {loading ? (
           <div className="projects-grid" aria-busy="true">
             {[1, 2, 3].map((n) => (
-              <div key={n} className="skeleton" style={{ height: '165px' }} />
+              <div key={n} className="skeleton" style={{ height: '154px' }} />
             ))}
           </div>
         ) : projects.length === 0 ? (
           <div className="card-subtle">
-            <p style={{ marginTop: 0 }}>
-              <strong>No projects yet.</strong> Click <strong>Load Sample Data (payments-api)</strong> above to inspect a full 3-environment drift audit in one click, or click <strong>New Project</strong>.
+            <p style={{ margin: 0 }}>
+              <strong>No active workspaces yet.</strong> Launch one of the interactive stack blueprints below, use <strong>Load Random Sample</strong> above, or click <strong>New Project</strong>.
             </p>
           </div>
         ) : visibleProjects.length === 0 ? (
-          <div className="alert alert-info" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem' }}>
+          <div className="alert alert-info row-between">
             <span>No workspaces match &ldquo;{searchTerm}&rdquo;.</span>
             <button type="button" className="btn btn-sm" onClick={() => setSearchTerm('')}>
               Reset Filter
@@ -367,32 +530,34 @@ export default function ProjectListPage({ onProjectsChange }) {
               const uploadedCount = project.environments.filter(
                 (env) => Boolean(project.latestSnapshots?.[env])
               ).length;
+              const allReady = uploadedCount === project.environments.length;
               const isConfirming = confirmDeleteId === project.id;
               const isDeleting = deletingId === project.id;
               return (
-                <div key={project.id} className="project-card">
+                <article key={project.id} className="project-card">
                   <div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
-                      <div>
-                        <Link to={`/projects/${project.id}`} style={{ fontWeight: 700, fontSize: '1.08rem', color: 'var(--text)' }}>
+                    <div className="project-card-top">
+                      <div style={{ minWidth: 0 }}>
+                        <Link to={`/projects/${project.id}`} className="project-card-title">
                           {project.name}
                         </Link>
                         {project.description && (
-                          <div className="muted" style={{ fontSize: '0.82rem', marginTop: '0.2rem' }}>
+                          <div className="muted" style={{ fontSize: '0.8rem', marginTop: '0.2rem' }}>
                             {project.description}
                           </div>
                         )}
                       </div>
-                      <span className="chip">
-                        {uploadedCount}/{project.environments.length} envs ready
+                      <span className={`chip ${allReady ? 'chip-ok' : 'chip-warn'}`} style={{ flexShrink: 0 }}>
+                        {uploadedCount}/{project.environments.length} ready
                       </span>
                     </div>
 
-                    <div className="chips" style={{ marginTop: '0.8rem' }}>
+                    <div className="chips" style={{ marginTop: '0.75rem' }}>
                       {project.environments.map((env) => {
                         const snap = project.latestSnapshots?.[env];
+                        const fmtClass = snap?.format ? `env-fmt-${snap.format}` : '';
                         return (
-                          <span key={env} className="chip">
+                          <span key={env} className={`chip mono env-chip ${fmtClass}`} style={{ fontSize: '0.72rem' }}>
                             {env}: {snap ? `v${snap.version} · ${snap.summary.totalKeys} keys` : 'pending'}
                           </span>
                         );
@@ -400,12 +565,12 @@ export default function ProjectListPage({ onProjectsChange }) {
                     </div>
                   </div>
 
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', borderTop: '1px solid var(--border)', paddingTop: '0.75rem', flexWrap: 'wrap' }}>
+                  <div className="project-card-footer">
                     <Link to={`/projects/${project.id}`} className="btn btn-primary btn-sm">
-                      Open Audit Console <ArrowRight size={14} />
+                      Open Console <ArrowRight size={14} />
                     </Link>
                     {isConfirming ? (
-                      <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center' }}>
+                      <div className="row-actions">
                         <button
                           type="button"
                           className="btn btn-danger btn-sm"
@@ -430,16 +595,143 @@ export default function ProjectListPage({ onProjectsChange }) {
                         aria-label={`Delete ${project.name}`}
                         onClick={() => setConfirmDeleteId(project.id)}
                       >
-                        <Trash2 size={14} /> Delete
+                        <Trash2 size={13} /> Delete
                       </button>
                     )}
                   </div>
-                </div>
+                </article>
               );
             })}
           </div>
         )}
       </section>
+
+      <section className="card" aria-label="Sample stack blueprints">
+        <div className="panel-header">
+          <div>
+            <h2 className="panel-title">Sample Stack Blueprints</h2>
+            <div className="panel-sub">
+              One-click pre-configured drift audits demonstrating cross-format diffs, HMAC secret detection, and K8s manifest parsing
+            </div>
+          </div>
+        </div>
+
+        <div className="blueprint-grid">
+          {SAMPLE_BLUEPRINTS.map((bp) => {
+            const isLaunching = seeding && seedingTarget === bp.dataset;
+            return (
+              <article key={bp.dataset} className={`blueprint-card ${bp.accentClass}`}>
+                <div className="stack-sm">
+                  <div className="row-between" style={{ alignItems: 'flex-start' }}>
+                    <h3 style={{ margin: 0, fontSize: '0.98rem', fontWeight: 700 }}>{bp.title}</h3>
+                    <span className={bp.badgeClass} style={{ marginBottom: 0 }}>
+                      {bp.badgeText}
+                    </span>
+                  </div>
+
+                  <div className="chips">
+                    {bp.formats.map((f) => (
+                      <span key={f.label} className={`chip mono env-chip ${f.cls}`} style={{ fontSize: '0.71rem' }}>
+                        {f.label}
+                      </span>
+                    ))}
+                  </div>
+
+                  <p className="muted" style={{ margin: 0, fontSize: '0.8rem', lineHeight: 1.5 }}>
+                    {bp.summary}
+                  </p>
+                </div>
+
+                <div style={{ borderTop: '1px solid var(--border)', paddingTop: '0.72rem' }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={seeding}
+                    onClick={() => launchSample(bp.dataset, '', 'blueprint')}
+                  >
+                    <Rocket size={13} /> {isLaunching ? 'Launching…' : bp.ctaLabel}
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </section>
+
+      <div className="grid-2">
+        <section className="card" aria-label="End-to-end drift guardrail flow">
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title">End-to-End Drift Guardrail Flow</h2>
+              <div className="panel-sub">
+                Zero-plaintext config lifecycle from snapshot ingestion to CI-verified remediation
+              </div>
+            </div>
+          </div>
+
+          <div className="list-stack">
+            {PIPELINE_STEPS.map((step) => {
+              const Icon = step.icon;
+              return (
+                <div key={step.title} className="list-row">
+                  <div className="pipeline-step-row">
+                    <span className={`icon-well ${step.wellClass}`}>
+                      <Icon size={15} />
+                    </span>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 700, fontSize: '0.86rem', color: 'var(--text)' }}>
+                        {step.title}
+                      </div>
+                      <div className="muted" style={{ fontSize: '0.79rem', marginTop: '0.15rem' }}>
+                        {step.detail}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        <section className="card" aria-label="CLI and CI gate quickstart">
+          <div className="panel-header cli-panel-header">
+            <div style={{ flex: '1 1 220px', minWidth: 0 }}>
+              <h2 className="panel-title row-inline">
+                <Terminal size={15} style={{ color: 'var(--accent)' }} /> CLI & CI Gate Quickstart
+              </h2>
+              <div className="panel-sub">
+                Run zero-DB promotion checks locally or inside CI pipelines
+              </div>
+            </div>
+            <button type="button" className="btn btn-sm btn-accent" style={{ flexShrink: 0 }} onClick={handleCopyCli}>
+              {copiedCli ? <Check size={13} /> : <Copy size={13} />}
+              {copiedCli ? 'Copied!' : 'Copy CLI'}
+            </button>
+          </div>
+
+          <div className="stack-md">
+            <div className="patch-viewer" role="region" aria-label="CLI scan command">
+              {CLI_PREVIEW_LINES.map((line, idx) => (
+                <div key={idx} className="patch-line">
+                  <span className="patch-ln">{idx + 1}</span>
+                  <span className={line.type === 'comment' ? 'patch-comment' : 'patch-kv'}>
+                    {line.text}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <div className="chips" aria-label="CLI exit codes">
+              <span className="muted" style={{ fontSize: '0.75rem', fontWeight: 600 }}>Exit codes:</span>
+              <span className="sev-badge sev-INFO">0 pass</span>
+              <span className="sev-badge sev-HIGH">1 gate blocked</span>
+              <span className="sev-badge sev-MEDIUM">2 error</span>
+            </div>
+          </div>
+        </section>
+      </div>
+        </>
+      )}
     </div>
   );
 }

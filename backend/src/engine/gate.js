@@ -1,5 +1,7 @@
-const { computePairSyncScore } = require('./score');
-const { isProdEnv } = require('./rules');
+const { computePairSyncScore, computeAllPairScores } = require('./score');
+const { isProdEnv, evaluateFindings } = require('./rules');
+const { buildDriftMatrix } = require('./diff');
+const { applyKeyAliases, evaluateContractRules, evaluateBannedRules } = require('./contracts');
 
 /**
  * Evaluate a pre-deployment promotion gate from baseline -> target environment
@@ -111,6 +113,93 @@ function evaluatePromotionGate({
   };
 }
 
+function normalizeEntriesByEnv(snapMap, environments, aliases = [], ignoredKeys = []) {
+  const ignoredSet = new Set((ignoredKeys || []).map((k) => String(k).trim()).filter(Boolean));
+  const entriesByEnv = {};
+  const aliasWarnings = [];
+
+  for (const env of environments) {
+    const rawEntries = (snapMap[env]?.entries || []).filter((e) => !ignoredSet.has(e.path));
+    const { entries, aliasWarnings: warns } = applyKeyAliases(rawEntries, aliases);
+    entriesByEnv[env] = entries.filter((e) => !ignoredSet.has(e.path));
+    for (const w of warns) {
+      aliasWarnings.push(`[${env}] ${w}`);
+    }
+  }
+
+  return { entriesByEnv, aliasWarnings };
+}
+
+function attachFindingStatesToFindings(findings = [], findingStates = [], nowMs = Date.now()) {
+  const stateMap = new Map((findingStates || []).map((s) => [`${s.ruleId}::${s.key}`, s]));
+  return findings.map((f) => {
+    const state = stateMap.get(`${f.ruleId}::${f.key}`);
+    const expiresAtIso = state?.expiresAt ? new Date(state.expiresAt).toISOString() : null;
+    const isExpiredMute =
+      state?.status === 'muted' &&
+      Boolean(state?.expiresAt) &&
+      new Date(state.expiresAt).getTime() <= nowMs;
+    return {
+      ...f,
+      ackStatus: isExpiredMute ? 'open' : state?.status || 'open',
+      owner: state?.owner || '',
+      ackReason: state?.reason || '',
+      expiresAt: expiresAtIso,
+      expiredMute: Boolean(isExpiredMute)
+    };
+  });
+}
+
+/**
+ * Shared pure drift + policy evaluation pipeline used across /drift, /snapshots gate previews,
+ * and ScoreSample time-series recording so gate verdicts never drift between endpoints.
+ */
+function evaluateSnapshotPolicyBundle({
+  snapMap,
+  environments,
+  aliases = [],
+  ignoredKeys = [],
+  contractRules = [],
+  bannedRules = [],
+  extraFindings = [],
+  findingStates = [],
+  nowMs = Date.now()
+}) {
+  const { entriesByEnv, aliasWarnings } = normalizeEntriesByEnv(
+    snapMap,
+    environments,
+    aliases,
+    ignoredKeys
+  );
+  const matrix = buildDriftMatrix(entriesByEnv, environments);
+  const scores = computeAllPairScores(entriesByEnv, environments);
+  const contractFindings = evaluateContractRules(entriesByEnv, environments, contractRules);
+  const bannedFindings = evaluateBannedRules(entriesByEnv, environments, bannedRules);
+
+  const { findings: rawFindings, severityCounts } = evaluateFindings({
+    rows: matrix.rows,
+    entriesByEnv,
+    environments,
+    extraFindings: [...contractFindings, ...bannedFindings, ...extraFindings]
+  });
+
+  const findings = attachFindingStatesToFindings(rawFindings, findingStates, nowMs);
+  const activeFindings = findings.filter((f) => f.ackStatus !== 'muted');
+
+  return {
+    entriesByEnv,
+    aliasWarnings,
+    matrix,
+    scores,
+    findings,
+    activeFindings,
+    severityCounts
+  };
+}
+
 module.exports = {
-  evaluatePromotionGate
+  evaluatePromotionGate,
+  normalizeEntriesByEnv,
+  attachFindingStatesToFindings,
+  evaluateSnapshotPolicyBundle
 };

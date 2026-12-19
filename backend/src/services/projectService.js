@@ -1,6 +1,8 @@
 const Project = require('../models/Project');
 const Snapshot = require('../models/Snapshot');
 const AuditEvent = require('../models/AuditEvent');
+const ScoreSample = require('../models/ScoreSample');
+const { publishProjectEvent } = require('./eventBus');
 const { generateProjectHashKey } = require('../security/hmac');
 const { parseContractFile } = require('../parsers/contractFile');
 const { AppError } = require('../utils/errors');
@@ -51,12 +53,49 @@ async function getLatestSnapshotMetaMap(projectId, environments) {
 
 async function listProjects() {
   const projects = await Project.find().sort({ updatedAt: -1 }).lean();
-  return Promise.all(
-    projects.map(async (project) => ({
-      project,
-      latestSnapshots: await getLatestSnapshotMetaMap(project._id, project.environments)
-    }))
-  );
+  if (projects.length === 0) return [];
+
+  const projectIds = projects.map((p) => p._id);
+  const groupedLatest = await Snapshot.aggregate([
+    { $match: { projectId: { $in: projectIds } } },
+    { $sort: { version: -1 } },
+    {
+      $group: {
+        _id: { projectId: '$projectId', environment: '$environment' },
+        id: { $first: '$_id' },
+        environment: { $first: '$environment' },
+        version: { $first: '$version' },
+        format: { $first: '$format' },
+        summary: { $first: '$summary' },
+        warnings: { $first: '$warnings' },
+        createdAt: { $first: '$createdAt' }
+      }
+    }
+  ]);
+
+  const byProject = new Map();
+  for (const row of groupedLatest) {
+    const pid = String(row._id.projectId);
+    if (!byProject.has(pid)) byProject.set(pid, new Map());
+    byProject.get(pid).set(row.environment, {
+      id: String(row.id),
+      environment: row.environment,
+      version: row.version,
+      format: row.format,
+      summary: row.summary,
+      warnings: row.warnings,
+      createdAt: row.createdAt
+    });
+  }
+
+  return projects.map((project) => {
+    const envMap = byProject.get(String(project._id));
+    const latestSnapshots = {};
+    for (const env of project.environments || []) {
+      latestSnapshots[env] = envMap?.get(env) || null;
+    }
+    return { project, latestSnapshots };
+  });
 }
 
 async function getProjectById(projectId) {
@@ -75,7 +114,8 @@ async function deleteProject(projectId) {
   }
   await Promise.all([
     Snapshot.deleteMany({ projectId }),
-    AuditEvent.deleteMany({ projectId })
+    AuditEvent.deleteMany({ projectId }),
+    ScoreSample.deleteMany({ projectId })
   ]);
   return { deleted: true, projectId: String(projectId) };
 }
@@ -109,6 +149,7 @@ async function updateProjectPolicies(projectId, updates, actor = 'local-operator
   });
 
   const latestSnapshots = await getLatestSnapshotMetaMap(project._id, project.environments);
+  publishProjectEvent(project._id, 'policy.updated', { actor });
   return { project, latestSnapshots };
 }
 
@@ -193,6 +234,12 @@ async function updateFindingState({
   });
 
   const latestSnapshots = await getLatestSnapshotMetaMap(project._id, project.environments);
+  publishProjectEvent(project._id, 'finding.updated', {
+    key,
+    ruleId,
+    ackStatus: status,
+    actor
+  });
   return { project, latestSnapshots };
 }
 

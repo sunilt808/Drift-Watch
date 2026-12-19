@@ -5,6 +5,7 @@ const Snapshot = require('../models/Snapshot');
 const AuditEvent = require('../models/AuditEvent');
 const { createProject, getLatestSnapshotMetaMap } = require('./projectService');
 const { createSnapshot } = require('./snapshotService');
+const { recordScoreSamplesForSnapshot } = require('./trendsService');
 
 const SAMPLE_DIR = path.resolve(__dirname, '../../../sample-data');
 
@@ -228,16 +229,15 @@ async function seedDemoProject(hashPepper, { dataset = 'payments-api', exclude =
     created = true;
   }
 
+  const seededSnaps = {};
   for (const spec of template.getSpecs()) {
     const existingSnap = await Snapshot.findOne({
       projectId: project._id,
       environment: spec.env
-    })
-      .select('_id')
-      .lean();
+    }).lean();
 
     if (!existingSnap) {
-      await createSnapshot({
+      seededSnaps[spec.env] = await createSnapshot({
         projectId: String(project._id),
         environment: spec.env,
         format: spec.format,
@@ -246,10 +246,19 @@ async function seedDemoProject(hashPepper, { dataset = 'payments-api', exclude =
         actor
       });
       created = true;
+    } else {
+      seededSnaps[spec.env] = existingSnap;
     }
   }
 
   if (created) {
+    const lastEnv = template.environments[template.environments.length - 1];
+    await recordScoreSamplesForSnapshot({
+      project,
+      latestMap: seededSnaps,
+      activeSnapshot: seededSnaps[lastEnv],
+      gateStatus: 'UNKNOWN'
+    });
     await AuditEvent.create({
       projectId: project._id,
       eventType: 'DEMO_SEEDED',

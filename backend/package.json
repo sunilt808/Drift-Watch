@@ -17,12 +17,14 @@
     "test:coverage": "jest --runInBand --coverage",
     "lint": "eslint src bin tests",
     "format:check": "prettier --check \"src/**/*.js\" \"tests/**/*.js\"",
-    "seed": "node src/scripts/seedDemo.js"
+    "seed": "node src/scripts/seedDemo.js",
+    "backfill:trends": "node src/scripts/backfillTrends.js",
+    "demo:live": "node src/scripts/demoLive.js",
+    "demo:reset": "node src/scripts/demoLive.js --reset"
   },
   "dependencies": {
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
-    "driftwatch": "file:..",
     "express": "^4.21.2",
     "express-rate-limit": "^7.5.0",
     "helmet": "^8.0.0",

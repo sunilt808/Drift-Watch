@@ -118,7 +118,7 @@ function simulateFixImpact({
       virtualMap.set(
         key,
         baseEntry.classification === 'secret'
-          ? { ...baseEntry, fingerprint: `simulated-${key}` }
+          ? { ...baseEntry, fingerprint: undefined, simulatedEqual: true }
           : { ...baseEntry }
       );
     }

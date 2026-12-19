@@ -36,7 +36,7 @@ beforeAll(async () => {
   await Project.syncIndexes();
   await Snapshot.syncIndexes();
   app = createApp(TEST_CONFIG);
-});
+}, 60000);
 
 afterEach(async () => {
   await AuditEvent.deleteMany({});
@@ -735,5 +735,93 @@ describe('API integration & MongoDB persistence', () => {
     expect(accMetrics.body.ciHealMetrics.outcomes.rerunResolvedCount).toBe(1);
     expect(accMetrics.body.ciHealMetrics.rcaAccuracyRate).toBe(1);
     expect(accMetrics.body.ciHealMetrics.falseFixRate).toBe(0);
+  });
+
+  test('T3: enforces 403 for viewer on every write route and 401 without valid Bearer scheme in token mode', async () => {
+    const seeded = await request(app).post('/api/demo/seed').send({ dataset: 'payments-api' });
+    const pid = seeded.body.project.id;
+
+    const writeRequests = [
+      { method: 'post', path: '/api/projects', body: { name: 'v-denied', environments: ['a', 'b'] } },
+      { method: 'put', path: `/api/projects/${pid}/policies`, body: { ignoredKeys: ['FOO'] } },
+      { method: 'post', path: `/api/projects/${pid}/contracts/import`, body: { kind: 'env-example', content: 'A=1' } },
+      { method: 'put', path: `/api/projects/${pid}/findings/state`, body: { key: 'DEBUG', ruleId: 'DEBUG_IN_PROD', status: 'muted' } },
+      { method: 'put', path: `/api/projects/${pid}/monitor`, body: { enabled: false, intervalMinutes: 15 } },
+      { method: 'post', path: `/api/projects/${pid}/snapshots`, body: { environment: 'dev', format: 'env', content: 'A=1' } },
+      { method: 'post', path: `/api/projects/${pid}/gate`, body: { target: 'prod', baseline: 'staging' } },
+      { method: 'post', path: `/api/projects/${pid}/ci-heal`, body: { target: 'prod', baseline: 'staging' } },
+      { method: 'post', path: `/api/projects/${pid}/monitor/run`, body: {} },
+      { method: 'post', path: `/api/projects/${pid}/live-compare`, body: { environment: 'prod', runtimeValues: {} } },
+      { method: 'post', path: '/api/demo/seed', body: { dataset: 'payments-api' } },
+      { method: 'delete', path: `/api/projects/${pid}` }
+    ];
+
+    for (const reqSpec of writeRequests) {
+      let builder = request(app)[reqSpec.method](reqSpec.path).set('X-DriftWatch-Role', 'viewer');
+      if (reqSpec.body) builder = builder.send(reqSpec.body);
+      const res = await builder;
+      expect(res.status).toBe(403);
+    }
+
+    const tokenApp = createApp({
+      ...TEST_CONFIG,
+      apiTokens: [{ token: 'valid-tok', role: 'devops', actor: 'ci' }]
+    });
+    expect((await request(tokenApp).get('/api/health')).status).toBe(200);
+    expect((await request(tokenApp).get('/api/ready')).status).toBe(200);
+    expect((await request(tokenApp).get('/api/projects').set('Authorization', 'Basic dXNlcjpwYXNz')).status).toBe(401);
+    expect((await request(tokenApp).get('/api/metrics')).status).toBe(401);
+  });
+
+  test('T7: /api/metrics scales via Mongo aggregation with ?days window and supports ?format=prometheus', async () => {
+    const pid = new mongoose.Types.ObjectId();
+    const now = Date.now();
+    const bulk = Array.from({ length: 1000 }, (_, idx) => ({
+      projectId: pid,
+      eventType: 'CI_HEAL_ANALYZED',
+      status: 'warn',
+      actor: 'ci-bot',
+      summary: `Synthetic CI heal ${idx}`,
+      metadata: {
+        decision: idx % 2 === 0 ? 'SAFE_AUTOFIX_PR' : 'COMMENT_TICKET_ONLY',
+        mode: idx % 5 === 0 ? 'gemini-api' : 'deterministic-fallback',
+        estimatedCostUsd: idx % 5 === 0 ? 0.0005 : 0,
+        outcome: idx % 10 === 0 ? 'accurate' : undefined
+      },
+      // Put half within last 3 days, half 20 days ago
+      createdAt: new Date(now - (idx < 500 ? 2 : 20) * 86400 * 1000)
+    }));
+    await AuditEvent.insertMany(bulk);
+
+    const t0 = Date.now();
+    const m7 = await request(app).get('/api/metrics?days=7');
+    expect(m7.status).toBe(200);
+    expect(m7.body.windowDays).toBe(7);
+    expect(m7.body.ciHealMetrics.totalRuns).toBe(500);
+    expect(m7.body.ciHealMetrics.safeAutofixPr).toBe(250);
+    expect(m7.body.ciHealMetrics.outcomes.accurateCount).toBe(50);
+    expect(Date.now() - t0).toBeLessThan(1000);
+
+    const m30 = await request(app).get('/api/metrics?days=30');
+    expect(m30.status).toBe(200);
+    expect(m30.body.ciHealMetrics.totalRuns).toBe(1000);
+
+    const prom = await request(app).get('/api/metrics?format=prometheus');
+    expect(prom.status).toBe(200);
+    expect(prom.headers['content-type']).toContain('text/plain');
+    expect(prom.text).toContain('driftwatch_ci_heal_runs_total{window_days="30"} 1000');
+
+    // Middleware negative checks: CORS denial 403 and malformed JSON body 400
+    const corsDenied = await request(app)
+      .get('/api/health')
+      .set('Origin', 'https://evil-untrusted.example.com');
+    expect(corsDenied.status).toBe(403);
+
+    const badJson = await request(app)
+      .post('/api/projects')
+      .set('Content-Type', 'application/json')
+      .send('{"name": "broken"');
+    expect(badJson.status).toBe(400);
+    expect(badJson.body.error.code).toBe('INVALID_JSON');
   });
 });

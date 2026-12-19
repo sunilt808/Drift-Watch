@@ -34,7 +34,7 @@ beforeAll(async () => {
   await Project.syncIndexes();
   await Snapshot.syncIndexes();
   app = createApp(TEST_CONFIG);
-});
+}, 60000);
 
 afterEach(async () => {
   await AuditEvent.deleteMany({});
@@ -168,5 +168,89 @@ describe('Security & zero-canary leak verification', () => {
     expect(serialized.hashKey).toBeUndefined();
     expect(serialized.fingerprint).toBeUndefined();
     expect(serialized.rawSecret).toBeUndefined();
+  });
+
+  test('T1: Kubernetes Secret uploaded as secret.yaml (data + stringData + binaryData) never leaks CANARY across DB, API, or patches', async () => {
+    const { body } = await request(app)
+      .post('/api/projects')
+      .send({ name: 'k8s-secret-upload-proj', environments: ['staging', 'prod'] });
+    const projectId = body.project.id;
+
+    // Staging ConfigMap (plain text)
+    const stagingCm = [
+      'apiVersion: v1',
+      'kind: ConfigMap',
+      'metadata:',
+      '  name: app-cfg',
+      'data:',
+      '  APP_MODE: staging',
+      'binaryData:',
+      `  BIN_LABEL: ${Buffer.from('plain_bin_label', 'utf8').toString('base64')}`
+    ].join('\n');
+    const cmRes = await request(app)
+      .post(`/api/projects/${projectId}/snapshots`)
+      .field('environment', 'staging')
+      .attach('file', Buffer.from(stagingCm, 'utf8'), 'configmap.yaml');
+    expect(cmRes.status).toBe(201);
+
+    // Prod Secret uploaded as ordinary .yaml filename with innocent non-secret key names
+    const secretB64 = Buffer.from('k8s_CANARY_data_secret_9911', 'utf8').toString('base64');
+    const binSecretB64 = Buffer.from('k8s_CANARY_bin_secret_7733', 'utf8').toString('base64');
+    const prodSecretYaml = [
+      'apiVersion: v1',
+      'kind: Secret',
+      'metadata:',
+      '  name: app-secrets',
+      'data:',
+      `  CUSTOM_FIELD: ${secretB64}`,
+      'stringData:',
+      '  PLAIN_NAME_SECRET_CFG: k8s_CANARY_stringdata_5522',
+      'binaryData:',
+      `  CERT_BUNDLE_ALIAS: ${binSecretB64}`
+    ].join('\n');
+
+    const secretUpload = await request(app)
+      .post(`/api/projects/${projectId}/snapshots`)
+      .field('environment', 'prod')
+      .attach('file', Buffer.from(prodSecretYaml, 'utf8'), 'secret.yaml');
+    expect(secretUpload.status).toBe(201);
+    expect(secretUpload.body.snapshot.format).toBe('k8s');
+
+    const driftRes = await request(app).get(`/api/projects/${projectId}/drift`);
+    expect(driftRes.status).toBe(200);
+    const fixRes = await request(app).get(
+      `/api/projects/${projectId}/fix?target=staging&baseline=prod&format=yaml`
+    );
+    const reportRes = await request(app).get(`/api/projects/${projectId}/report`);
+
+    // Assert ConfigMap binaryData remained plain while Secret fields never appear anywhere
+    const stagingRows = driftRes.body.matrix.rows;
+    const binRow = stagingRows.find((r) => r.key === 'BIN_LABEL');
+    expect(binRow?.cells?.staging?.value).toBe('plain_bin_label');
+
+    for (const k of ['CUSTOM_FIELD', 'PLAIN_NAME_SECRET_CFG', 'CERT_BUNDLE_ALIAS']) {
+      const row = stagingRows.find((r) => r.key === k);
+      expect(row?.isSecret).toBe(true);
+      expect(row?.cells?.prod?.classification).toBe('secret');
+    }
+
+    const dump = JSON.stringify([secretUpload.body, driftRes.body, fixRes.body, reportRes.body]);
+    expect(dump).not.toMatch(/canary/i);
+
+    const rawSnapshots = await mongoose.connection.db.collection('snapshots').find({ projectId: new mongoose.Types.ObjectId(projectId) }).toArray();
+    expect(JSON.stringify(rawSnapshots)).not.toMatch(/canary/i);
+
+    // Malformed kind: Secret manifest fails closed with 422 and zero echo
+    const malformedSecret = [
+      'kind: Secret',
+      'data:',
+      '  BROKEN_KEY: !!!CANARY_NOT_BASE64!!!'
+    ].join('\n');
+    const badRes = await request(app)
+      .post(`/api/projects/${projectId}/snapshots`)
+      .field('environment', 'prod')
+      .attach('file', Buffer.from(malformedSecret, 'utf8'), 'secret.yaml');
+    expect(badRes.status).toBe(422);
+    expect(JSON.stringify(badRes.body)).not.toMatch(/canary/i);
   });
 });

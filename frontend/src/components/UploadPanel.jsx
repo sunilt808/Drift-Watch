@@ -4,7 +4,7 @@ import { pasteSnapshotText, uploadSnapshotFile } from '../api/client';
 import { useToast } from '../hooks/useToast';
 
 const MAX_BYTES = 200 * 1024;
-const ALLOWED_EXT_RE = /(?:\.env(?:\.[^.]+)?|\.json|\.yaml|\.yml)$/i;
+const ALLOWED_EXT_RE = /(\.env(?:\.[^.]+)?|\.json|\.yaml|\.yml)$/i;
 
 const QUICK_PRESETS = [
   {
@@ -215,7 +215,7 @@ export default function UploadPanel({ project, onUploaded, onOpenMatrix = null }
       setFeedback({ ...res.snapshot, deduplicated: Boolean(res.deduplicated) });
       if (res.deduplicated) {
         toast.info(
-          `Snapshot unchanged — reused existing ${res.snapshot.environment} v${res.snapshot.version} digest.`
+          `Snapshot unchanged - reused existing ${res.snapshot.environment} v${res.snapshot.version} digest.`
         );
       } else {
         toast.success(
@@ -241,15 +241,15 @@ export default function UploadPanel({ project, onUploaded, onOpenMatrix = null }
 
   return (
     <section className="card" aria-label="Upload snapshot">
-      <div className="matrix-toolbar" style={{ marginBottom: '0.75rem' }}>
+      <div className="panel-header">
         <div>
-          <h2 style={{ margin: 0, fontSize: '1.1rem' }}>Upload & Test Configuration Lab</h2>
-          <div className="muted" style={{ fontSize: '0.82rem' }}>
-            Parsed in memory only; secrets are classified and hashed before persistence
+          <h2 className="panel-title">Upload & Test Configuration Lab</h2>
+          <div className="panel-sub">
+            Parsed in memory only; secrets are classified and HMAC-hashed before persistence
           </div>
         </div>
 
-        <div className="filter-group">
+        <div className="segmented-control">
           <button
             type="button"
             className={`filter-pill ${mode === 'file' ? 'active' : ''}`}
@@ -274,7 +274,7 @@ export default function UploadPanel({ project, onUploaded, onOpenMatrix = null }
       </div>
 
       <div style={{ marginBottom: '0.9rem' }}>
-        <div className="muted" style={{ fontSize: '0.78rem', marginBottom: '0.4rem' }}>
+        <div className="muted" style={{ fontSize: '0.76rem', marginBottom: '0.4rem' }}>
           Quick DevOps test presets (auto-fills editor):
         </div>
         <div className="chips">
@@ -285,7 +285,7 @@ export default function UploadPanel({ project, onUploaded, onOpenMatrix = null }
               className="btn btn-sm"
               onClick={() => applyPreset(preset)}
             >
-              <Sparkles size={13} /> {preset.label}
+              <Sparkles size={12} /> {preset.label}
             </button>
           ))}
         </div>
@@ -359,7 +359,7 @@ export default function UploadPanel({ project, onUploaded, onOpenMatrix = null }
             />
             {selectedFile ? (
               <div>
-                <strong>{selectedFile.name}</strong> ({Math.ceil(selectedFile.size / 1024)} KB)
+                <strong className="mono">{selectedFile.name}</strong> ({Math.ceil(selectedFile.size / 1024)} KB)
               </div>
             ) : (
               <div className="muted">
@@ -369,15 +369,22 @@ export default function UploadPanel({ project, onUploaded, onOpenMatrix = null }
           </div>
         ) : (
           <div className="form-row">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.4rem' }}>
+            <div className="row-between" style={{ marginBottom: '0.2rem' }}>
               <label htmlFor="paste-content">Raw Config Text</label>
-              <div style={{ display: 'flex', gap: '0.65rem', alignItems: 'center' }}>
+              <div className="row-inline">
                 {liveSyntaxCheck && (
-                  <span className="chip" style={{ color: liveSyntaxCheck.ok ? '#86efac' : '#fca5a5' }}>
+                  <span
+                    className="chip"
+                    style={{
+                      color: liveSyntaxCheck.ok ? 'var(--ok-fg)' : 'var(--missing-fg)',
+                      borderColor: liveSyntaxCheck.ok ? 'var(--ok-border)' : 'var(--missing-border)',
+                      background: liveSyntaxCheck.ok ? 'var(--ok-bg)' : 'var(--missing-bg)'
+                    }}
+                  >
                     {liveSyntaxCheck.text}
                   </span>
                 )}
-                <span className="muted" style={{ fontSize: '0.75rem' }}>
+                <span className="muted mono" style={{ fontSize: '0.74rem' }}>
                   {(pasteBytes / 1024).toFixed(1)} / 200.0 KB
                 </span>
               </div>
@@ -392,8 +399,8 @@ export default function UploadPanel({ project, onUploaded, onOpenMatrix = null }
           </div>
         )}
 
-        <div style={{ marginTop: '0.75rem', marginBottom: '0.25rem', display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-          <label className="row-inline" style={{ cursor: 'pointer', fontSize: '0.83rem' }}>
+        <div className="stack-sm" style={{ marginTop: '0.75rem', marginBottom: '0.25rem' }}>
+          <label className="checkbox-row">
             <input
               type="checkbox"
               checked={enforceGate}
@@ -401,7 +408,7 @@ export default function UploadPanel({ project, onUploaded, onOpenMatrix = null }
             />
             <span>Enforce Promotion Gate on Upload (block with <code>422 GATE_BLOCKED</code> if release checks fail)</span>
           </label>
-          <label className="row-inline" style={{ cursor: 'pointer', fontSize: '0.83rem' }}>
+          <label className="checkbox-row">
             <input
               type="checkbox"
               checked={dedupeUpload}
@@ -418,9 +425,9 @@ export default function UploadPanel({ project, onUploaded, onOpenMatrix = null }
         )}
 
         {blockedGate && (
-          <div className="card-subtle" style={{ marginTop: '0.75rem', borderColor: 'rgba(239, 68, 68, 0.45)' }}>
-            <div className="row-inline" style={{ marginBottom: '0.45rem', color: '#fca5a5', fontWeight: 700 }}>
-              <ShieldAlert size={16} /> Gate Blocked Against {blockedGate.baselineEnv} ({blockedGate.syncScore.toFixed(1)}% Sync)
+          <div className="card-subtle" style={{ marginTop: '0.75rem', borderColor: 'var(--missing-border)' }}>
+            <div className="row-inline" style={{ marginBottom: '0.45rem', color: 'var(--missing-fg)', fontWeight: 700 }}>
+              <ShieldAlert size={15} /> Gate Blocked Against {blockedGate.baselineEnv} ({blockedGate.syncScore.toFixed(1)}% Sync)
             </div>
             <div className="stack-sm">
               {blockedGate.checks.filter((c) => !c.passed).map((chk) => (
@@ -435,7 +442,7 @@ export default function UploadPanel({ project, onUploaded, onOpenMatrix = null }
 
         {feedback && (
           <div className="alert alert-ok" style={{ marginTop: '0.75rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+            <div className="row-between">
               <span>
                 {feedback.deduplicated ? 'Matched existing unchanged snapshot ' : 'Saved '}
                 <strong>{feedback.environment}</strong> <strong>v{feedback.version}</strong> ({feedback.format}) —{' '}
@@ -457,7 +464,7 @@ export default function UploadPanel({ project, onUploaded, onOpenMatrix = null }
           </div>
         )}
 
-        <div style={{ marginTop: '0.9rem', display: 'flex', gap: '0.55rem', flexWrap: 'wrap' }}>
+        <div className="row-actions" style={{ marginTop: '0.9rem' }}>
           <button type="submit" className="btn btn-primary" disabled={submitting}>
             {submitting ? 'Ingesting…' : 'Save Snapshot'}
           </button>

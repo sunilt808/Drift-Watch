@@ -9,7 +9,12 @@ import {
   Eye,
   Menu,
   X,
-  Search
+  Search,
+  Activity,
+  Shield,
+  Sun,
+  Moon,
+  GitCompare
 } from 'lucide-react';
 import {
   checkHealth,
@@ -20,8 +25,25 @@ import {
 } from './api/client';
 import { useToast } from './hooks/useToast';
 import CommandPalette from './components/CommandPalette';
+import QuickDiffSandbox from './components/QuickDiffSandbox';
 import ProjectListPage from './pages/ProjectListPage';
 import ProjectDetailPage from './pages/ProjectDetailPage';
+
+const THEME_STORAGE_KEY = 'driftwatch_theme_v2';
+
+function readInitialTheme() {
+  try {
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'light';
+}
+
+function BrandGlyph() {
+  return <ShieldCheck size={17} strokeWidth={2.2} aria-hidden="true" />;
+}
 
 export default function App() {
   const navigate = useNavigate();
@@ -29,22 +51,58 @@ export default function App() {
   const [health, setHealth] = useState({ status: 'checking', db: 'unknown' });
   const [metrics, setMetrics] = useState(null);
   const [sidebarProjects, setSidebarProjects] = useState([]);
+  const [sidebarError, setSidebarError] = useState('');
   const [role, setRole] = useState(() => getActorContext().role);
+  const [actorName, setActorName] = useState(() => getActorContext().actor);
+  const [theme, setTheme] = useState(readInitialTheme);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 960px)').matches
+      : false
+  );
   const [paletteOpen, setPaletteOpen] = useState(false);
 
   // Active project bridge for Command Palette tab/key jumps
   const [activeDrift, setActiveDrift] = useState(null);
   const detailActionsRef = useRef(null);
 
-  const refreshSidebarProjects = useCallback(async () => {
-    try {
-      const [projRes, metRes] = await Promise.all([listProjects(), getMetrics()]);
-      setSidebarProjects(projRes.projects || []);
-      setMetrics(metRes);
-    } catch {
-      // Keep existing sidebar state if transient error occurs
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', theme === 'light' ? '#F3F5FA' : '#111318');
     }
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [theme]);
+
+  const refreshSidebarProjects = useCallback(async () => {
+    const [projRes, metRes] = await Promise.allSettled([listProjects(), getMetrics()]);
+    const errors = [];
+    if (projRes.status === 'fulfilled') {
+      setSidebarProjects(projRes.value.projects || []);
+    } else {
+      errors.push(projRes.reason?.message || 'Unable to sync workspaces.');
+    }
+    if (metRes.status === 'fulfilled') {
+      setMetrics(metRes.value);
+    } else {
+      errors.push(metRes.reason?.message || 'Unable to sync telemetry.');
+    }
+    setSidebarError(errors.join(' · '));
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+    const mq = window.matchMedia('(max-width: 960px)');
+    const onChange = (e) => setIsMobileViewport(e.matches);
+    setIsMobileViewport(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
   }, []);
 
   useEffect(() => {
@@ -75,12 +133,19 @@ export default function App() {
 
   function handleRoleChange(nextRole) {
     setRole(nextRole);
-    setActorContext({ role: nextRole, actor: `sunil (${nextRole})` });
+    const nextActor = `${getActorContext().actor.split(' ')[0] || 'local-operator'} (${nextRole})`;
+    setActorName(nextActor);
+    setActorContext({ role: nextRole, actor: nextActor });
     toast.info(`Switched local demo role to "${nextRole}".`);
+  }
+
+  function toggleTheme() {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }
 
   const isHealthy = health.status === 'ok' && health.db === 'connected';
   const isViewer = role === 'viewer';
+  const hideOffscreenSidebar = isMobileViewport && !mobileMenuOpen;
 
   return (
     <div className="workspace-shell">
@@ -88,16 +153,21 @@ export default function App() {
         <div className="sidebar-backdrop" onClick={() => setMobileMenuOpen(false)} aria-hidden="true" />
       )}
 
-      <aside className={`sidebar ${mobileMenuOpen ? 'mobile-open' : ''}`} aria-label="Workspace navigation">
-        <div>
-          <div className="row-between" style={{ marginBottom: '0.25rem' }}>
+      <aside
+        className={`sidebar ${mobileMenuOpen ? 'mobile-open' : ''}`}
+        aria-label="Workspace navigation"
+        aria-hidden={hideOffscreenSidebar ? 'true' : undefined}
+        inert={hideOffscreenSidebar ? '' : undefined}
+      >
+        <div className="sidebar-top">
+          <div className="sidebar-brand-row">
             <Link to="/" className="sidebar-brand" onClick={() => setMobileMenuOpen(false)}>
               <div className="brand-icon">
-                <ShieldCheck size={20} color="#38bdf8" />
+                <BrandGlyph />
               </div>
-              <div>
+              <div style={{ minWidth: 0 }}>
                 <div className="brand-title">DriftWatch</div>
-                <div className="brand-sub">DevOps Release Console</div>
+                <div className="brand-sub">Config Drift Plane</div>
               </div>
             </Link>
             <button
@@ -106,11 +176,11 @@ export default function App() {
               onClick={() => setMobileMenuOpen(false)}
               aria-label="Close menu"
             >
-              <X size={16} />
+              <X size={15} />
             </button>
           </div>
 
-          <div className="nav-section-label">Console</div>
+          <div className="nav-section-label">Control Plane</div>
           <nav className="nav-list">
             <NavLink
               to="/"
@@ -119,15 +189,24 @@ export default function App() {
               className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
             >
               <span className="row-inline">
-                <LayoutGrid size={15} /> Workspaces
+                <LayoutGrid size={14} /> Overview
               </span>
               <span className="nav-count">{sidebarProjects.length}</span>
+            </NavLink>
+            <NavLink
+              to="/sandbox"
+              onClick={() => setMobileMenuOpen(false)}
+              className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+            >
+              <span className="row-inline">
+                <GitCompare size={14} /> Diff Sandbox
+              </span>
             </NavLink>
           </nav>
 
           {sidebarProjects.length > 0 && (
             <>
-              <div className="nav-section-label">Projects</div>
+              <div className="nav-section-label">Workspaces</div>
               <nav className="nav-list">
                 {sidebarProjects.map((proj) => {
                   const readyCount = proj.environments.filter(
@@ -141,7 +220,8 @@ export default function App() {
                       className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
                     >
                       <span className="row-inline truncate" style={{ minWidth: 0 }}>
-                        <FolderKanban size={14} /> <span className="truncate">{proj.name}</span>
+                        <FolderKanban size={13} style={{ flexShrink: 0 }} />
+                        <span className="truncate">{proj.name}</span>
                       </span>
                       <span className="nav-count">
                         {readyCount}/{proj.environments.length}
@@ -155,56 +235,38 @@ export default function App() {
         </div>
 
         <div className="sidebar-footer">
-          <div className="sidebar-card">
-            <label
-              htmlFor="rbac-role"
-              className="row-inline"
-              style={{
-                fontSize: '0.73rem',
-                fontWeight: 600,
-                color: 'var(--text-secondary)',
-                marginBottom: '0.35rem'
-              }}
-            >
-              <UserCheck size={13} color="#38bdf8" /> Local Demo RBAC Role
-            </label>
-            <select
-              id="rbac-role"
-              className="select"
-              style={{ padding: '0.38rem 0.55rem', fontSize: '0.79rem' }}
-              value={role}
-              onChange={(e) => handleRoleChange(e.target.value)}
-            >
-              <option value="devops">devops (read/write + gate)</option>
-              <option value="developer">developer (read/write)</option>
-              <option value="viewer">viewer (read-only 403 guard)</option>
-            </select>
-            <div className="muted" style={{ fontSize: '0.71rem', marginTop: '0.3rem' }}>
-              Actor: <code>sunil</code> · Role: <code>{role}</code>
-            </div>
-          </div>
-
           {metrics && (
-            <div className="sidebar-card muted row-between" style={{ fontSize: '0.72rem' }}>
-              <span>Gates: {metrics.gatePassedCount} ok / {metrics.gateBlockedCount} blk</span>
-              <span>{metrics.auditEventsCount} events</span>
+            <div className="sidebar-telemetry" aria-label="Gate and audit telemetry">
+              <div className="sidebar-stat-row">
+                <span className="row-inline"><Shield size={12} /> Gates</span>
+                <span className="sidebar-stat-val">
+                  {metrics.gatePassedCount} pass / {metrics.gateBlockedCount} block
+                </span>
+              </div>
+              <div className="sidebar-stat-row">
+                <span className="row-inline"><Activity size={12} /> Audit events</span>
+                <span className="sidebar-stat-val">{metrics.auditEventsCount}</span>
+              </div>
             </div>
           )}
 
-          <div className="security-badge">
-            <Lock size={14} style={{ marginTop: '2px', flexShrink: 0 }} />
-            <span>Zero-Raw-Secret Mode: HMAC-SHA256 fingerprints only</span>
+          <div className="security-badge" title="Secrets are hashed with HMAC-SHA256; zero plaintext values stored">
+            <Lock size={12} style={{ flexShrink: 0 }} />
+            <span>HMAC-SHA256 · Zero-Secret</span>
           </div>
 
           <div
             className={`health-pill ${
               health.status === 'checking' ? '' : isHealthy ? 'ok' : 'err'
             }`}
-            title="Live API and MongoDB connection status"
+            title={`API: ${health.status} · DB: ${health.db} · Auth: ${health.authMode === 'token' ? 'Bearer Token' : 'Local Demo'}`}
           >
-            <span className="dot" />
-            <span>
-              API: {health.status} · DB: {health.db}
+            <span className="row-inline">
+              <span className="dot" />
+              <span>{health.status === 'checking' ? 'API Checking…' : isHealthy ? 'API Online' : 'Disconnected'}</span>
+            </span>
+            <span className="mono" style={{ fontSize: '0.68rem', opacity: 0.9 }}>
+              DB {health.db}
             </span>
           </div>
         </div>
@@ -212,52 +274,82 @@ export default function App() {
 
       <div className="content-area">
         <header className="topbar">
-          <div className="topbar-meta">
+          <div className="topbar-left">
             <button
               type="button"
               className="btn btn-sm mobile-menu-btn"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open navigation menu"
             >
-              <Menu size={15} /> Menu
+              <Menu size={15} />
             </button>
             <button
               type="button"
-              className="btn btn-sm"
+              className="command-trigger"
               onClick={() => setPaletteOpen(true)}
               aria-label="Open command palette"
             >
-              <Search size={13} />
-              <span>Quick Jump</span>
+              <Search size={13} style={{ flexShrink: 0 }} />
+              <span className="cmd-text-full">Search keys, tabs, projects…</span>
+              <span className="cmd-text-compact">Search…</span>
               <span className="kbd">Ctrl+K</span>
             </button>
-            <span className="chip">Zero-Secret Pre-Deploy Audit</span>
           </div>
 
-          <div className="topbar-meta">
+          <div className="topbar-right">
             {metrics?.ciHealMetrics && (
-              <span className="chip">
-                AI Healer Runs: {metrics.ciHealMetrics.totalRuns}
+              <span className="chip hide-tablet" title="AI Healer runs and RCA accuracy">
+                Healer {metrics.ciHealMetrics.totalRuns} runs
                 {typeof metrics.ciHealMetrics.rcaAccuracyRate === 'number'
-                  ? ` · RCA ${(metrics.ciHealMetrics.rcaAccuracyRate * 100).toFixed(0)}%`
+                  ? ` · ${(metrics.ciHealMetrics.rcaAccuracyRate * 100).toFixed(0)}%`
                   : ''}
               </span>
             )}
-            <span className="chip">
-              Auth: {health.authMode === 'token' ? 'Bearer Token' : 'Local Demo'}
-            </span>
-            <span className={`sev-badge ${isViewer ? 'sev-MEDIUM' : 'sev-INFO'}`}>
-              {isViewer ? 'READ-ONLY DEMO' : `ROLE: ${role.toUpperCase()}`}
-            </span>
+
+            <div className="rbac-inline" title={`Active actor: ${actorName}`}>
+              <label htmlFor="rbac-role" className="rbac-label">
+                <UserCheck size={13} /> <span>Role</span>
+              </label>
+              <select
+                id="rbac-role"
+                aria-label="RBAC Role"
+                className="rbac-select"
+                value={role}
+                onChange={(e) => handleRoleChange(e.target.value)}
+              >
+                <option value="devops">devops</option>
+                <option value="developer">developer</option>
+                <option value="viewer">viewer</option>
+              </select>
+            </div>
+
+            <button
+              type="button"
+              className="theme-toggle"
+              onClick={toggleTheme}
+              aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              title={theme === 'dark' ? 'Switch to Enterprise Light theme' : 'Switch to Warm Carbon Dark theme'}
+            >
+              {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+              <span className="theme-toggle-label">{theme === 'dark' ? 'Light' : 'Dark'}</span>
+            </button>
           </div>
         </header>
 
         <main className="page-main">
+          {sidebarError && (
+            <div className="alert alert-warn row-between" role="status">
+              <span>Workspace sync warning: {sidebarError}</span>
+              <button type="button" className="btn btn-sm" onClick={refreshSidebarProjects}>
+                Retry Sync
+              </button>
+            </div>
+          )}
           {isViewer && (
             <div className="alert alert-warn row-inline" role="status">
-              <Eye size={16} />
+              <Eye size={15} style={{ flexShrink: 0 }} />
               <span>
-                <strong>Viewer Read-Only Mode active:</strong> Server-side RBAC intentionally blocks write actions with <code>403 FORBIDDEN</code>. Switch back to <code>devops</code> in the sidebar or via <code>Ctrl+K</code> to edit.
+                <strong>Viewer Read-Only Mode active:</strong> Server-side RBAC blocks write actions with <code>403 FORBIDDEN</code>. Switch back to <code>devops</code> in the header or via <code>Ctrl+K</code> to edit.
               </span>
             </div>
           )}
@@ -266,6 +358,22 @@ export default function App() {
             <Route
               path="/"
               element={<ProjectListPage onProjectsChange={setSidebarProjects} />}
+            />
+            <Route
+              path="/sandbox"
+              element={
+                <div className="page-stack">
+                  <header className="workspace-header">
+                    <div className="workspace-header-copy">
+                      <h1>Instant Config Diff Sandbox</h1>
+                      <p className="workspace-subtitle">
+                        Parse and compare arbitrary <code>.env</code>, <code>JSON</code>, or <code>YAML</code> configurations in browser memory with live secret masking.
+                      </p>
+                    </div>
+                  </header>
+                  <QuickDiffSandbox />
+                </div>
+              }
             />
             <Route
               path="/projects/:id"
@@ -287,6 +395,7 @@ export default function App() {
         projects={sidebarProjects}
         currentDrift={activeDrift}
         onNavigateProject={(pid) => navigate(`/projects/${pid}`)}
+        onOpenSandbox={() => navigate('/sandbox')}
         onSelectTab={(tabId) => detailActionsRef.current?.selectTab?.(tabId)}
         onSelectKey={(keyPath) => detailActionsRef.current?.inspectKey?.(keyPath)}
         onSwitchRole={handleRoleChange}

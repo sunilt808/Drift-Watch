@@ -58,42 +58,41 @@ function parseK8sManifest(rawText) {
     processedManifests += 1;
     const isK8sSecret = kind === 'Secret';
 
-    if (obj.data && typeof obj.data === 'object') {
-      for (const [k, v] of Object.entries(obj.data)) {
-        if (Object.prototype.hasOwnProperty.call(data, k)) {
-          warnings.push(`Duplicate key "${k}" across Kubernetes manifest documents.`);
-        }
-        if (isK8sSecret) {
-          forcedSecretKeys.add(k);
-          if (typeof v === 'string') {
-            const cleanB64 = v.replace(/\s+/g, '');
-            if (
-              cleanB64.length > 0 &&
-              !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(cleanB64)
-            ) {
-              throw new ParseError(`Invalid base64 encoding for Kubernetes Secret key "${k}".`);
-            }
-            data[k] = Buffer.from(cleanB64, 'base64').toString('utf8');
-          } else {
-            data[k] = String(v ?? '');
-          }
-        } else {
-          data[k] = String(v ?? '');
-        }
+    const decodeAndValidateBase64 = (key, rawVal) => {
+      if (typeof rawVal !== 'string') {
+        return String(rawVal ?? '');
       }
-    }
+      const cleanB64 = rawVal.replace(/\s+/g, '');
+      if (
+        cleanB64.length > 0 &&
+        !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(cleanB64)
+      ) {
+        throw new ParseError(`Invalid base64 encoding for Kubernetes ${kind} key "${key}".`);
+      }
+      return Buffer.from(cleanB64, 'base64').toString('utf8');
+    };
 
-    if (obj.stringData && typeof obj.stringData === 'object') {
-      for (const [k, v] of Object.entries(obj.stringData)) {
+    const ingestSection = (sectionName, { base64Decode }) => {
+      if (obj[sectionName] === undefined || obj[sectionName] === null) {
+        return;
+      }
+      if (typeof obj[sectionName] !== 'object' || Array.isArray(obj[sectionName])) {
+        throw new ParseError(`Kubernetes ${kind} "${sectionName}" must be a key-value mapping.`);
+      }
+      for (const [k, v] of Object.entries(obj[sectionName])) {
         if (Object.prototype.hasOwnProperty.call(data, k)) {
           warnings.push(`Duplicate key "${k}" across Kubernetes manifest documents.`);
         }
         if (isK8sSecret) {
           forcedSecretKeys.add(k);
         }
-        data[k] = String(v ?? '');
+        data[k] = base64Decode ? decodeAndValidateBase64(k, v) : String(v ?? '');
       }
-    }
+    };
+
+    ingestSection('data', { base64Decode: isK8sSecret });
+    ingestSection('stringData', { base64Decode: false });
+    ingestSection('binaryData', { base64Decode: true });
   }
 
   if (processedManifests === 0) {

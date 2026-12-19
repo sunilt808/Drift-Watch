@@ -9,6 +9,11 @@ const {
   runGate,
   simulateFix,
   codeScan,
+  getTrends,
+  getKpis,
+  getKeyHistory,
+  getRollbackPatch,
+  streamProjectEvents,
   createMonitorController,
   createCiHealController
 } = require('../controllers/driftController');
@@ -49,6 +54,11 @@ function createProjectRouter({ hashPepper, nodeEnv, geminiApiKey = '', geminiMod
 
   router.get('/:id/drift', computeRateLimiter, getProjectDrift);
   router.get('/:id/fix', computeRateLimiter, getFixPatch);
+  router.get('/:id/fix/rollback', computeRateLimiter, getRollbackPatch);
+  router.get('/:id/trends', computeRateLimiter, getTrends);
+  router.get('/:id/kpis', computeRateLimiter, getKpis);
+  router.get('/:id/keys/:key/history', computeRateLimiter, getKeyHistory);
+  router.get('/:id/events', streamProjectEvents);
   router.post('/:id/gate', requireWriteAccess, computeRateLimiter, runGate);
   router.post('/:id/ci-heal', requireWriteAccess, computeRateLimiter, ciHealController.healGateFailure);
   router.patch(

@@ -5,10 +5,11 @@ const mongoose = require('mongoose');
  *
  * @param {string} mongoUri
  */
-async function connectDatabase(mongoUri) {
+async function connectDatabase(mongoUri, options = {}) {
   try {
     await mongoose.connect(mongoUri, {
-      serverSelectionTimeoutMS: 8000
+      serverSelectionTimeoutMS: 8000,
+      ...options
     });
   } catch (err) {
     throw new Error(`Failed to connect to MongoDB (${err.message}). Verify MONGO_URI and that mongod is running.`);

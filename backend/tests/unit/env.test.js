@@ -1,4 +1,5 @@
 const { loadConfig } = require('../../src/config/env');
+const { createActorContextMiddleware } = require('../../src/middleware/rbac');
 
 describe('loadConfig', () => {
   test('fails fast when HASH_PEPPER is missing or shorter than 32 chars', () => {
@@ -18,5 +19,75 @@ describe('loadConfig', () => {
     expect(cfg.host).toBe('127.0.0.1');
     expect(cfg.port).toBe(5000);
     expect(cfg.corsOrigins).toContain('http://127.0.0.1:5173');
+  });
+
+  test('T3: refuses startup in production when DRIFTWATCH_API_TOKENS is empty', () => {
+    expect(() =>
+      loadConfig({
+        NODE_ENV: 'production',
+        MONGO_URI: 'mongodb://127.0.0.1:27017/driftwatch',
+        HASH_PEPPER: 'a-very-secure-pepper-at-least-32-chars-long',
+        DRIFTWATCH_API_TOKENS: ''
+      })
+    ).toThrow(/DRIFTWATCH_API_TOKENS/);
+
+    const validProd = loadConfig({
+      NODE_ENV: 'production',
+      MONGO_URI: 'mongodb://127.0.0.1:27017/driftwatch',
+      HASH_PEPPER: 'a-very-secure-pepper-at-least-32-chars-long',
+      DRIFTWATCH_API_TOKENS: 'prod-token-1:devops:ci-runner'
+    });
+    expect(validProd.authMode).toBe('token');
+    expect(validProd.apiTokens).toHaveLength(1);
+  });
+
+  test('F-12: preserves colons inside actor names and restricts development fallback to loopback IPs', () => {
+    const cfg = loadConfig({
+      MONGO_URI: 'mongodb://127.0.0.1:27017/driftwatch',
+      HASH_PEPPER: 'a-very-secure-pepper-at-least-32-chars-long',
+      DRIFTWATCH_API_TOKENS: 'tok_abc:developer:ci:runner:eu-west-1',
+      DRIFTWATCH_INGEST_TOKENS: 'ing_xyz:675a00000000000000000001:gh:workflow:prod'
+    });
+    expect(cfg.apiTokens[0]).toEqual({
+      token: 'tok_abc',
+      role: 'developer',
+      actor: 'ci:runner:eu-west-1'
+    });
+    expect(cfg.ingestTokens[0]).toEqual({
+      token: 'ing_xyz',
+      projectId: '675a00000000000000000001',
+      actor: 'gh:workflow:prod'
+    });
+
+    const devMw = createActorContextMiddleware([], { nodeEnv: 'development' });
+    const makeReq = (ip, reqPath = '/api/projects') => ({
+      path: reqPath,
+      ip,
+      socket: { remoteAddress: ip },
+      header: () => ''
+    });
+
+    let errRemote = null;
+    devMw(makeReq('203.0.113.10'), {}, (e) => {
+      errRemote = e || null;
+    });
+    expect(errRemote).toBeTruthy();
+    expect(errRemote.statusCode).toBe(401);
+
+    const localReq = makeReq('127.0.0.1');
+    let errLocal = null;
+    devMw(localReq, {}, (e) => {
+      errLocal = e || null;
+    });
+    expect(errLocal).toBeNull();
+    expect(localReq.authMode).toBe('local-demo');
+
+    const stagingMw = createActorContextMiddleware([], { nodeEnv: 'staging' });
+    let errStaging = null;
+    stagingMw(makeReq('127.0.0.1'), {}, (e) => {
+      errStaging = e || null;
+    });
+    expect(errStaging).toBeTruthy();
+    expect(errStaging.statusCode).toBe(503);
   });
 });

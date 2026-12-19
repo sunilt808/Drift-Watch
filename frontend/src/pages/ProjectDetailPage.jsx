@@ -1,9 +1,10 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import {
   ArrowLeft,
   RefreshCw,
   FileDown,
+  LayoutDashboard,
   Grid,
   ShieldAlert,
   UploadCloud,
@@ -23,6 +24,8 @@ import {
   updateProjectPolicies
 } from '../api/client';
 import { useToast } from '../hooks/useToast';
+import EnvironmentTopology from '../components/EnvironmentTopology';
+import TelemetryCharts from '../components/TelemetryCharts';
 import UploadPanel from '../components/UploadPanel';
 import SummaryBar from '../components/SummaryBar';
 import DriftMatrix from '../components/DriftMatrix';
@@ -51,11 +54,71 @@ export default function ProjectDetailPage({
   const [actionError, setActionError] = useState('');
   const [exporting, setExporting] = useState(false);
 
-  const [activeTab, setActiveTab] = useState('matrix');
+  const [activeTab, setActiveTab] = useState('cockpit');
+  const [snapshotSubTab, setSnapshotSubTab] = useState('upload');
   const [filter, setFilter] = useState('drifted');
   const [search, setSearch] = useState('');
   const [selectedKey, setSelectedKey] = useState(null);
   const [focusKey, setFocusKey] = useState(null);
+  const [focusPair, setFocusPair] = useState(null);
+
+  const [isDesktopSplit, setIsDesktopSplit] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 1200px)').matches
+      : false
+  );
+
+  const tabsRef = useRef(null);
+  const [tabScrollState, setTabScrollState] = useState({ left: false, right: false });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+    const mq = window.matchMedia('(min-width: 1200px)');
+    const onChange = (e) => setIsDesktopSplit(e.matches);
+    setIsDesktopSplit(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const selectTab = useCallback((tabId) => {
+    if (tabId !== 'matrix') {
+      setSelectedKey(null);
+    }
+    if (tabId === 'upload') {
+      setActiveTab('snapshots');
+      setSnapshotSubTab('upload');
+      return;
+    }
+    if (tabId === 'history') {
+      setActiveTab('snapshots');
+      setSnapshotSubTab('history');
+      return;
+    }
+    setActiveTab(tabId);
+  }, []);
+
+  const updateTabScroll = useCallback(() => {
+    const el = tabsRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 4;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+    setTabScrollState((prev) =>
+      prev.left === left && prev.right === right ? prev : { left, right }
+    );
+  }, []);
+
+  useEffect(() => {
+    updateTabScroll();
+    const el = tabsRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(updateTabScroll);
+    ro.observe(el);
+    window.addEventListener('resize', updateTabScroll);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', updateTabScroll);
+    };
+  }, [updateTabScroll, project]);
 
   const loadAll = useCallback(async () => {
     try {
@@ -81,8 +144,9 @@ export default function ProjectDetailPage({
           setDriftNotice(driftErr.message);
           if (onDriftContextChange) onDriftContextChange(null);
           setActiveTab((prev) =>
-            ['matrix', 'findings', 'fix', 'gate'].includes(prev) ? 'upload' : prev
+            ['cockpit', 'matrix', 'findings', 'fix', 'gate'].includes(prev) ? 'snapshots' : prev
           );
+          setSnapshotSubTab('upload');
         } else {
           throw driftErr;
         }
@@ -106,13 +170,13 @@ export default function ProjectDetailPage({
     if (onProjectsChange) onProjectsChange();
   }
 
-  const handleSelectFinding = useCallback((finding) => {
+  const handleInspectKey = useCallback((keyPath) => {
     setActiveTab('matrix');
     setFilter('all');
     setSearch('');
-    setSelectedKey(finding.key);
+    setSelectedKey(keyPath);
     setTimeout(() => {
-      const el = document.getElementById(`matrix-row-${finding.key}`);
+      const el = document.getElementById(`matrix-row-${keyPath}`);
       if (el) {
         el.scrollIntoView({ behavior: 'smooth', block: 'center' });
         el.focus({ preventScroll: true });
@@ -120,21 +184,25 @@ export default function ProjectDetailPage({
     }, 60);
   }, []);
 
+  const handleSelectFinding = useCallback(
+    (finding) => {
+      handleInspectKey(finding.key);
+    },
+    [handleInspectKey]
+  );
+
   useEffect(() => {
     if (!detailActionsRef) return;
     detailActionsRef.current = {
-      selectTab: (tabId) => setActiveTab(tabId),
-      inspectKey: (keyPath) => {
-        setActiveTab('matrix');
-        setFilter('all');
-        setSearch('');
-        setSelectedKey(keyPath);
-      }
+      selectTab,
+      inspectKey: handleInspectKey
     };
-  }, [detailActionsRef]);
+  }, [detailActionsRef, selectTab, handleInspectKey]);
 
-  function handleOpenFix(key = null) {
+  function handleOpenFix(key = null, pair = null) {
+    setSelectedKey(null);
     setFocusKey(key);
+    setFocusPair(pair);
     setActiveTab('fix');
   }
 
@@ -184,10 +252,10 @@ export default function ProjectDetailPage({
   if (loading && !project) {
     return (
       <div className="stack-lg" aria-busy="true">
-        <div className="skeleton" style={{ height: '128px' }} />
-        <div className="summary-grid">
-          {[1, 2, 3].map((n) => (
-            <div key={n} className="skeleton" style={{ height: '115px' }} />
+        <div className="skeleton" style={{ height: '96px' }} />
+        <div className="summary-meta-grid">
+          {[1, 2].map((n) => (
+            <div key={n} className="skeleton" style={{ height: '110px' }} />
           ))}
         </div>
         <div className="skeleton" style={{ height: '320px' }} />
@@ -199,7 +267,7 @@ export default function ProjectDetailPage({
     return (
       <div className="stack-md">
         <Link to="/" className="btn" style={{ alignSelf: 'flex-start' }}>
-          <ArrowLeft size={15} /> Back to Projects
+          <ArrowLeft size={15} /> All Projects
         </Link>
         <div className="alert alert-error" role="alert">
           {loadError}
@@ -214,29 +282,49 @@ export default function ProjectDetailPage({
 
   const tabs = [
     {
+      id: 'cockpit',
+      label: 'Cockpit',
+      title: 'Topology & Telemetry Cockpit',
+      icon: LayoutDashboard,
+      badge: null,
+      disabled: !drift
+    },
+    {
       id: 'matrix',
-      label: 'Overview & Matrix',
+      label: 'Explorer',
+      title: 'Drift Explorer & Matrix',
       icon: Grid,
       badge: drift ? drift.matrix.counts.totalKeys : 0,
       disabled: !drift
     },
     {
-      id: 'gate',
-      label: 'Promotion Gate',
-      icon: Rocket,
-      badge: null,
-      disabled: activeEnvCount < 2
-    },
-    {
       id: 'findings',
-      label: 'Findings & Risks',
+      label: 'Triage',
+      title: 'Findings & Triage Board',
       icon: ShieldAlert,
       badge: drift ? drift.findings.length : 0,
       disabled: !drift
     },
     {
+      id: 'gate',
+      label: 'Gate & Heal',
+      title: 'Promotion Gate & AI Self-Healer',
+      icon: Rocket,
+      badge: null,
+      disabled: activeEnvCount < 2
+    },
+    {
+      id: 'fix',
+      label: 'Fix Studio',
+      title: 'Fix & What-If Studio',
+      icon: Wrench,
+      badge: null,
+      disabled: activeEnvCount < 2
+    },
+    {
       id: 'contracts',
-      label: 'Contracts & Aliases',
+      label: 'Policies',
+      title: 'Contracts, Aliases & Banned Policies',
       icon: Sliders,
       badge:
         (project.contractRules?.length || 0) +
@@ -247,28 +335,16 @@ export default function ProjectDetailPage({
     },
     {
       id: 'ops',
-      label: 'Code Scan & Live Ops',
+      label: 'Live Ops',
+      title: 'Code Scan & Live Ops',
       icon: Radio,
       badge: null,
       disabled: activeEnvCount < 1
     },
     {
-      id: 'upload',
-      label: 'Upload & Test Lab',
-      icon: UploadCloud,
-      badge: null,
-      disabled: false
-    },
-    {
-      id: 'fix',
-      label: 'Fix & What-If Studio',
-      icon: Wrench,
-      badge: null,
-      disabled: activeEnvCount < 2
-    },
-    {
-      id: 'history',
-      label: 'Audit Log & Diff',
+      id: 'snapshots',
+      label: 'Snapshots & Diff',
+      title: 'Ingest Snapshots, Version Diff & Audit Log',
       icon: History,
       badge: snapshots.length,
       disabled: false
@@ -277,20 +353,21 @@ export default function ProjectDetailPage({
 
   return (
     <div className="stack-lg">
-      <div className="hero-banner" style={{ padding: '1.15rem 1.35rem' }}>
-        <div>
-          <div style={{ marginBottom: '0.35rem' }}>
-            <Link to="/" className="muted row-inline">
-              <ArrowLeft size={14} /> All Projects
-            </Link>
-          </div>
-          <h1 style={{ fontSize: '1.4rem' }}>{project.name}</h1>
-          {project.description && <div className="muted">{project.description}</div>}
+      <header className="console-header">
+        <div className="console-header-copy">
+          <Link to="/" className="breadcrumb-link">
+            <ArrowLeft size={13} /> All Projects
+          </Link>
+          <h1>{project.name}</h1>
+          {project.description && (
+            <p className="workspace-subtitle">{project.description}</p>
+          )}
           <div className="chips" style={{ marginTop: '0.55rem' }}>
             {project.environments.map((env) => {
               const meta = project.latestSnapshots?.[env];
+              const fmtClass = meta?.format ? `env-fmt-${meta.format}` : '';
               return (
-                <span key={env} className="chip">
+                <span key={env} className={`chip mono env-chip ${fmtClass}`} style={{ fontSize: '0.72rem' }}>
                   {env}: {meta ? `v${meta.version} · ${meta.format}` : 'pending'}
                 </span>
               );
@@ -298,9 +375,9 @@ export default function ProjectDetailPage({
           </div>
         </div>
 
-        <div className="row-actions">
+        <div className="console-header-actions">
           <button type="button" className="btn" onClick={loadAll} disabled={loading}>
-            <RefreshCw size={15} /> Refresh
+            <RefreshCw size={14} className={loading ? 'dw-spin' : ''} /> Refresh
           </button>
           <button
             type="button"
@@ -308,38 +385,55 @@ export default function ProjectDetailPage({
             disabled={!drift || exporting}
             onClick={handleExportReport}
           >
-            <FileDown size={15} /> {exporting ? 'Exporting…' : 'Export Audit Report (.md)'}
+            <FileDown size={14} /> {exporting ? 'Exporting…' : 'Export Audit Markdown'}
           </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={activeEnvCount < 2}
-            onClick={() => setActiveTab('gate')}
-          >
-            <Rocket size={15} /> Promotion Gate
-          </button>
-        </div>
-      </div>
-
-      <nav className="workspace-tabs" aria-label="Project workspace views">
-        {tabs.map((tab) => {
-          const Icon = tab.icon;
-          return (
+          {activeTab !== 'gate' && (
             <button
-              key={tab.id}
               type="button"
-              disabled={tab.disabled}
-              title={tab.disabled ? 'Upload snapshots for at least 2 environments to unlock' : tab.label}
-              className={`workspace-tab ${activeTab === tab.id ? 'active' : ''}`}
-              onClick={() => setActiveTab(tab.id)}
+              className="btn btn-accent"
+              disabled={activeEnvCount < 2}
+              onClick={() => selectTab('gate')}
             >
-              <Icon size={15} />
-              <span>{tab.label}</span>
-              {tab.badge !== null && <span className="tab-badge">{tab.badge}</span>}
+              <Rocket size={14} /> Promotion Gate
             </button>
-          );
-        })}
-      </nav>
+          )}
+        </div>
+      </header>
+
+      <div
+        className={`workspace-tabs-wrap ${tabScrollState.left ? 'can-scroll-left' : ''} ${
+          tabScrollState.right ? 'can-scroll-right' : ''
+        }`}
+      >
+        <nav
+          ref={tabsRef}
+          className="workspace-tabs"
+          role="tablist"
+          aria-label="Project workspace views"
+          onScroll={updateTabScroll}
+        >
+          {tabs.map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                disabled={tab.disabled}
+                title={tab.disabled ? 'Upload snapshots for at least 2 environments to unlock' : tab.title}
+                className={`workspace-tab ${isActive ? 'active' : ''}`}
+                onClick={() => selectTab(tab.id)}
+              >
+                <Icon size={14} />
+                <span>{tab.label}</span>
+                {tab.badge !== null && <span className="tab-badge">{tab.badge}</span>}
+              </button>
+            );
+          })}
+        </nav>
+      </div>
 
       {actionError && (
         <div className="alert alert-error row-between" role="alert">
@@ -359,7 +453,7 @@ export default function ProjectDetailPage({
       {drift?.ingestionWarnings?.length > 0 && (
         <div className="alert alert-warn" role="status">
           <div className="row-inline" style={{ fontWeight: 700, marginBottom: '0.3rem' }}>
-            <AlertTriangle size={16} />
+            <AlertTriangle size={15} />
             <span>Ingestion & Parse Warnings ({drift.ingestionWarnings.length})</span>
           </div>
           <ul style={{ margin: '0 0 0 1.25rem', padding: 0 }}>
@@ -372,97 +466,149 @@ export default function ProjectDetailPage({
         </div>
       )}
 
-      {activeTab === 'matrix' && drift && (
-        <>
-          <SummaryBar drift={drift} />
-          <DriftMatrix
+      <div key={activeTab} className="tab-panel-enter stack-lg">
+        {activeTab === 'cockpit' && drift && (
+          <>
+            <EnvironmentTopology
+              project={project}
+              drift={drift}
+              onSelectEnvironment={() => {
+                setFilter('all');
+                selectTab('matrix');
+              }}
+              onInspectPair={(pair) => handleOpenFix(null, pair)}
+              onOpenMatrix={() => selectTab('matrix')}
+              onOpenGate={() => selectTab('gate')}
+              onOpenFix={() => handleOpenFix()}
+            />
+            <SummaryBar drift={drift} hidePairs />
+            <TelemetryCharts drift={drift} onInspectKey={handleInspectKey} />
+          </>
+        )}
+
+        {activeTab === 'matrix' && drift && (
+          <>
+            <SummaryBar drift={drift} />
+            <div className={drawerRow && isDesktopSplit ? 'inspector-split' : ''}>
+              <DriftMatrix
+                drift={drift}
+                filter={filter}
+                onFilterChange={setFilter}
+                search={search}
+                onSearchChange={setSearch}
+                selectedKey={selectedKey}
+                onSelectKey={setSelectedKey}
+              />
+              {drawerRow && isDesktopSplit && (
+                <MatrixDrawer
+                  inline
+                  row={drawerRow}
+                  environments={drift?.environments || []}
+                  findings={drift?.findings || []}
+                  onClose={() => setSelectedKey(null)}
+                  onOpenFixForKey={handleOpenFix}
+                  onIgnoreKey={handleQuickIgnoreKey}
+                />
+              )}
+            </div>
+          </>
+        )}
+
+        {activeTab === 'findings' && drift && (
+          <>
+            <SummaryBar drift={drift} />
+            <FindingsPanel
+              projectId={project.id}
+              findings={drift.findings}
+              onSelectFinding={handleSelectFinding}
+              onRemediate={(f) => handleOpenFix(f?.key || null)}
+              onStateUpdated={handleRefreshWithSidebar}
+            />
+          </>
+        )}
+
+        {activeTab === 'gate' && drift && (
+          <PromotionGatePanel
+            project={project}
+            environments={drift.environments}
+            onAuditRecorded={handleRefreshWithSidebar}
+          />
+        )}
+
+        {activeTab === 'fix' && drift && (
+          <FixStudio
+            projectId={project.id}
+            environments={drift.environments}
             drift={drift}
-            filter={filter}
-            onFilterChange={setFilter}
-            search={search}
-            onSearchChange={setSearch}
-            selectedKey={selectedKey}
-            onSelectKey={setSelectedKey}
+            focusKey={focusKey}
+            focusPair={focusPair}
+            onJumpToGate={() => selectTab('gate')}
           />
-          <FindingsPanel
-            projectId={project.id}
-            findings={drift.findings}
-            onSelectFinding={handleSelectFinding}
-            onRemediate={(f) => handleOpenFix(f?.key || null)}
-            onStateUpdated={handleRefreshWithSidebar}
-            compact
+        )}
+
+        {activeTab === 'contracts' && (
+          <ContractsAliasesPanel project={project} onUpdated={handleRefreshWithSidebar} />
+        )}
+
+        {activeTab === 'ops' && (
+          <IntegrationsOpsPanel
+            project={project}
+            environments={project.environments}
+            onAuditRecorded={handleRefreshWithSidebar}
           />
-        </>
-      )}
+        )}
 
-      {activeTab === 'gate' && drift && (
-        <PromotionGatePanel
-          project={project}
-          environments={drift.environments}
-          onAuditRecorded={handleRefreshWithSidebar}
+        {activeTab === 'snapshots' && (
+          <div className="stack-lg">
+            <div className="snapshots-subbar">
+              <div className="segmented-control" role="group" aria-label="Snapshots workspace views">
+                <button
+                  type="button"
+                  aria-pressed={snapshotSubTab === 'upload'}
+                  className={`filter-pill ${snapshotSubTab === 'upload' ? 'active' : ''}`}
+                  onClick={() => setSnapshotSubTab('upload')}
+                >
+                  <UploadCloud size={13} /> Ingest Config Snapshot
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={snapshotSubTab === 'history'}
+                  className={`filter-pill ${snapshotSubTab === 'history' ? 'active' : ''}`}
+                  onClick={() => setSnapshotSubTab('history')}
+                >
+                  <History size={13} /> Version Diff & Audit Log ({snapshots.length})
+                </button>
+              </div>
+            </div>
+
+            {snapshotSubTab === 'upload' ? (
+              <UploadPanel
+                project={project}
+                onUploaded={handleRefreshWithSidebar}
+                onOpenMatrix={drift ? () => selectTab('matrix') : null}
+              />
+            ) : (
+              <HistoryTimeline
+                projectId={project.id}
+                environments={project.environments}
+                initialSnapshots={snapshots}
+                initialAuditEvents={auditEvents}
+              />
+            )}
+          </div>
+        )}
+      </div>
+
+      {activeTab === 'matrix' && !isDesktopSplit && (
+        <MatrixDrawer
+          row={drawerRow}
+          environments={drift?.environments || []}
+          findings={drift?.findings || []}
+          onClose={() => setSelectedKey(null)}
+          onOpenFixForKey={handleOpenFix}
+          onIgnoreKey={handleQuickIgnoreKey}
         />
       )}
-
-      {activeTab === 'findings' && drift && (
-        <>
-          <SummaryBar drift={drift} />
-          <FindingsPanel
-            projectId={project.id}
-            findings={drift.findings}
-            onSelectFinding={handleSelectFinding}
-            onRemediate={(f) => handleOpenFix(f?.key || null)}
-            onStateUpdated={handleRefreshWithSidebar}
-          />
-        </>
-      )}
-
-      {activeTab === 'contracts' && (
-        <ContractsAliasesPanel project={project} onUpdated={handleRefreshWithSidebar} />
-      )}
-
-      {activeTab === 'ops' && (
-        <IntegrationsOpsPanel
-          project={project}
-          environments={project.environments}
-          onAuditRecorded={handleRefreshWithSidebar}
-        />
-      )}
-
-      {activeTab === 'upload' && (
-        <UploadPanel
-          project={project}
-          onUploaded={handleRefreshWithSidebar}
-          onOpenMatrix={drift ? () => setActiveTab('matrix') : null}
-        />
-      )}
-
-      {activeTab === 'fix' && drift && (
-        <FixStudio
-          projectId={project.id}
-          environments={drift.environments}
-          drift={drift}
-          focusKey={focusKey}
-          onJumpToGate={() => setActiveTab('gate')}
-        />
-      )}
-
-      {activeTab === 'history' && (
-        <HistoryTimeline
-          projectId={project.id}
-          environments={project.environments}
-          initialSnapshots={snapshots}
-          initialAuditEvents={auditEvents}
-        />
-      )}
-
-      <MatrixDrawer
-        row={drawerRow}
-        environments={drift?.environments || []}
-        findings={drift?.findings || []}
-        onClose={() => setSelectedKey(null)}
-        onOpenFixForKey={handleOpenFix}
-        onIgnoreKey={handleQuickIgnoreKey}
-      />
     </div>
   );
 }

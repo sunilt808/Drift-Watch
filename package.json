@@ -17,6 +17,10 @@
     "test:coverage": "npm --prefix backend run test:coverage",
     "lint": "npm --prefix backend run lint && npm --prefix frontend run lint",
     "seed": "npm --prefix backend run seed",
+    "backfill:trends": "npm --prefix backend run backfill:trends",
+    "demo:live": "npm --prefix backend run demo:live",
+    "demo:reset": "npm --prefix backend run demo:reset",
+    "smoke": "node backend/src/scripts/smoke.js",
     "scan:sample": "node backend/bin/driftwatch.js scan --base sample-data/staging.yaml --target sample-data/prod.json --contract sample-data/driftwatch.schema.json --fail-on high"
   },
   "devDependencies": {

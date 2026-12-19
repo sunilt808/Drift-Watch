@@ -3,12 +3,17 @@ const crypto = require('crypto');
 const Project = require('../models/Project');
 const Snapshot = require('../models/Snapshot');
 const AuditEvent = require('../models/AuditEvent');
-const { buildDriftMatrix, compareSnapshotVersions } = require('../engine/diff');
-const { computeAllPairScores, simulateFixImpact } = require('../engine/score');
-const { evaluateFindings } = require('../engine/rules');
+const { compareSnapshotVersions } = require('../engine/diff');
+const { simulateFixImpact } = require('../engine/score');
 const { generateFixPatch } = require('../engine/patch');
-const { applyKeyAliases, evaluateContractRules, evaluateBannedRules } = require('../engine/contracts');
-const { evaluatePromotionGate } = require('../engine/gate');
+const {
+  evaluatePromotionGate,
+  normalizeEntriesByEnv,
+  evaluateSnapshotPolicyBundle
+} = require('../engine/gate');
+const { analyzeSecretRotation } = require('../engine/rotation');
+const { computeKeyHistory, generateRollbackPatch } = require('../engine/history');
+const { publishProjectEvent } = require('./eventBus');
 const { analyzeCodeCoverage, scanCodeDirectory } = require('../engine/codeScan');
 const { diagnoseAndHealWithGemini } = require('./ciHealService');
 const { computeFingerprint, compareFingerprints } = require('../security/hmac');
@@ -45,45 +50,7 @@ function escapeMdCell(value) {
     .replace(/[\r\n]+/g, ' ');
 }
 
-function normalizeWithAliases(latestMap, environments, aliases, ignoredKeys = []) {
-  const ignoredSet = new Set((ignoredKeys || []).map((k) => String(k).trim()).filter(Boolean));
-  const entriesByEnv = {};
-  const aliasWarnings = [];
-  for (const env of environments) {
-    const rawEntries = (latestMap[env]?.entries || []).filter((e) => !ignoredSet.has(e.path));
-    const { entries, aliasWarnings: warns } = applyKeyAliases(rawEntries, aliases);
-    entriesByEnv[env] = entries.filter((e) => !ignoredSet.has(e.path));
-    for (const w of warns) {
-      aliasWarnings.push(`[${env}] ${w}`);
-    }
-  }
-  return { entriesByEnv, aliasWarnings };
-}
-
-function attachFindingStates(findings, findingStates = []) {
-  const nowMs = Date.now();
-  const stateMap = new Map(
-    (findingStates || []).map((s) => [`${s.ruleId}::${s.key}`, s])
-  );
-  return findings.map((f) => {
-    const state = stateMap.get(`${f.ruleId}::${f.key}`);
-    const expiresAtIso = state?.expiresAt ? new Date(state.expiresAt).toISOString() : null;
-    const isExpiredMute =
-      state?.status === 'muted' &&
-      Boolean(state?.expiresAt) &&
-      new Date(state.expiresAt).getTime() <= nowMs;
-    return {
-      ...f,
-      ackStatus: isExpiredMute ? 'open' : state?.status || 'open',
-      owner: state?.owner || '',
-      ackReason: state?.reason || '',
-      expiresAt: expiresAtIso,
-      expiredMute: Boolean(isExpiredMute)
-    };
-  });
-}
-
-async function computeProjectDrift(projectId) {
+async function computeProjectDriftInternal(projectId, { includeInternals = false, now } = {}) {
   const project = await Project.findById(projectId).lean();
   if (!project) {
     throw new AppError(404, 'NOT_FOUND', 'Project not found.');
@@ -100,19 +67,9 @@ async function computeProjectDrift(projectId) {
     );
   }
 
-  const { entriesByEnv, aliasWarnings } = normalizeWithAliases(
-    latestMap,
-    activeEnvs,
-    project.aliases,
-    project.ignoredKeys
-  );
   const latestVersions = {};
   const ingestionWarnings = [];
-  let totalWarnings = aliasWarnings.length;
-
-  for (const aw of aliasWarnings) {
-    ingestionWarnings.push({ environment: 'aliases', version: null, message: aw });
-  }
+  let totalWarnings = 0;
 
   for (const env of activeEnvs) {
     const snap = latestMap[env];
@@ -130,21 +87,35 @@ async function computeProjectDrift(projectId) {
     }
   }
 
-  const matrix = buildDriftMatrix(entriesByEnv, activeEnvs);
-  const scores = computeAllPairScores(entriesByEnv, activeEnvs);
-  const contractFindings = evaluateContractRules(entriesByEnv, activeEnvs, project.contractRules);
-  const bannedFindings = evaluateBannedRules(entriesByEnv, activeEnvs, project.bannedRules);
+  const allSnapshots = await Snapshot.find({ projectId: project._id })
+    .sort({ environment: 1, version: 1, createdAt: 1 })
+    .lean();
 
-  const { findings: rawFindings, severityCounts } = evaluateFindings({
-    rows: matrix.rows,
-    entriesByEnv,
-    environments: activeEnvs,
-    extraFindings: [...contractFindings, ...bannedFindings]
+  const rotation = analyzeSecretRotation(allSnapshots, {
+    secretMaxAgeDays: project.gatePolicy?.secretMaxAgeDays ?? 90,
+    now
   });
 
-  const findings = attachFindingStates(rawFindings, project.findingStates);
+  const nowMs = now ? new Date(now).getTime() : Date.now();
+  const { entriesByEnv, aliasWarnings, matrix, scores, findings, severityCounts } =
+    evaluateSnapshotPolicyBundle({
+      snapMap: latestMap,
+      environments: activeEnvs,
+      aliases: project.aliases,
+      ignoredKeys: project.ignoredKeys,
+      contractRules: project.contractRules,
+      bannedRules: project.bannedRules,
+      extraFindings: rotation.findings,
+      findingStates: project.findingStates,
+      nowMs
+    });
 
-  return {
+  totalWarnings += aliasWarnings.length;
+  for (const aw of aliasWarnings) {
+    ingestionWarnings.unshift({ environment: 'aliases', version: null, message: aw });
+  }
+
+  const drift = {
     projectId: String(project._id),
     projectName: project.name,
     environments: activeEnvs,
@@ -153,12 +124,25 @@ async function computeProjectDrift(projectId) {
     matrix,
     scores,
     findings,
+    secretRotation: {
+      secretMaxAgeDays: rotation.secretMaxAgeDays,
+      records: rotation.records
+    },
     summary: {
       ...matrix.counts,
       severityCounts,
       totalWarnings
     }
   };
+
+  if (includeInternals) {
+    return { drift, project, entriesByEnv };
+  }
+  return drift;
+}
+
+async function computeProjectDrift(projectId, options = {}) {
+  return computeProjectDriftInternal(projectId, options);
 }
 
 async function computeFixPatch({ projectId, target, baseline, format }) {
@@ -186,7 +170,7 @@ async function computeFixPatch({ projectId, target, baseline, format }) {
     );
   }
 
-  const { entriesByEnv } = normalizeWithAliases(
+  const { entriesByEnv } = normalizeEntriesByEnv(
     { [target]: targetSnap, [baseline]: baselineSnap },
     [target, baseline],
     project.aliases,
@@ -203,20 +187,16 @@ async function computeFixPatch({ projectId, target, baseline, format }) {
 }
 
 async function runPromotionGate({ projectId, target, baseline, policy, actor = 'local-operator' }) {
-  const project = await Project.findById(projectId).lean();
-  if (!project) {
-    throw new AppError(404, 'NOT_FOUND', 'Project not found.');
-  }
+  const { drift, project, entriesByEnv } = await computeProjectDriftInternal(projectId, {
+    includeInternals: true
+  });
   if (target === baseline) {
     throw new AppError(400, 'VALIDATION_ERROR', 'Target and baseline environments must differ.');
   }
   if (!project.environments.includes(target) || !project.environments.includes(baseline)) {
     throw new AppError(400, 'VALIDATION_ERROR', 'Target and baseline must belong to project environments.');
   }
-
-  const drift = await computeProjectDrift(projectId);
-  const latestMap = await loadLatestSnapshotsFull(project._id, [target, baseline]);
-  if (!latestMap[target] || !latestMap[baseline]) {
+  if (!entriesByEnv[target] || !entriesByEnv[baseline]) {
     throw new AppError(
       409,
       'INSUFFICIENT_SNAPSHOTS',
@@ -224,12 +204,6 @@ async function runPromotionGate({ projectId, target, baseline, policy, actor = '
     );
   }
 
-  const { entriesByEnv } = normalizeWithAliases(
-    latestMap,
-    [target, baseline],
-    project.aliases,
-    project.ignoredKeys
-  );
   const mergedPolicy = { ...(project.gatePolicy || {}), ...(policy || {}) };
   const result = evaluatePromotionGate({
     targetEnv: target,
@@ -256,6 +230,15 @@ async function runPromotionGate({ projectId, target, baseline, policy, actor = '
     }
   });
 
+  publishProjectEvent(project._id, 'gate.evaluated', {
+    target,
+    baseline,
+    status: result.status,
+    score: result.syncScore,
+    failedChecks: result.summary.failedChecks,
+    actor
+  });
+
   return result;
 }
 
@@ -273,7 +256,7 @@ async function simulateRemediation({ projectId, target, baseline, adoptKeys = []
     throw new AppError(409, 'INSUFFICIENT_SNAPSHOTS', 'Snapshots required for both environments.');
   }
 
-  const { entriesByEnv } = normalizeWithAliases(
+  const { entriesByEnv } = normalizeEntriesByEnv(
     latestMap,
     [target, baseline],
     project.aliases,
@@ -319,7 +302,7 @@ async function runCodeCoverageScan({ projectId, mode, dir, snippets }) {
 
   const latestMap = await loadLatestSnapshotsFull(project._id, project.environments);
   const activeEnvs = project.environments.filter((env) => Boolean(latestMap[env]));
-  const { entriesByEnv } = normalizeWithAliases(
+  const { entriesByEnv } = normalizeEntriesByEnv(
     latestMap,
     activeEnvs,
     project.aliases,
@@ -433,6 +416,12 @@ async function runMonitorCheck({ projectId, hashPepper, actor = 'monitor-cron', 
       webhookOk: webhookDelivery.ok,
       webhookAttempts: webhookDelivery.attempts
     }
+  });
+
+  publishProjectEvent(project._id, 'monitor.ran', {
+    status: alerted ? 'ALERT' : 'OK',
+    highCount: highFindings.length,
+    actor
   });
 
   return {
@@ -576,10 +565,22 @@ async function buildAuditReportMarkdown(projectId) {
     '',
     '## Matrix Summary',
     `- Total keys: ${drift.summary.totalKeys}`,
-    `- Consistent: ${drift.summary.consistent}`,
+    '- Consistent: ' + drift.summary.consistent,
     `- Value differs: ${drift.summary.valueDiff}`,
     `- Type mismatch: ${drift.summary.typeMismatch}`,
     `- Missing in >=1 env: ${drift.summary.missing}`,
+    ...(drift.secretRotation?.records?.length > 0
+      ? [
+          '',
+          `## Secret Rotation & Hygiene (max age ${drift.secretRotation.secretMaxAgeDays}d)`,
+          '| Key | Env | Rotations | Age (days) | Last Rotated | Status |',
+          '|---|---|---:|---:|---|---|',
+          ...drift.secretRotation.records.map(
+            (r) =>
+              `| \`${escapeMdCell(r.key)}\` | ${escapeMdCell(r.environment)} | ${r.rotationCount} | ${r.ageDays} | ${escapeMdCell(r.lastRotatedAt.slice(0, 10))} | ${r.stale ? 'STALE' : r.neverRotated ? 'UNCHANGED' : 'ROTATED'} |`
+          )
+        ]
+      : []),
     '',
     '> Security notice: Raw secret values and HMAC fingerprints are excluded from all DriftWatch reports.'
   ];
@@ -599,26 +600,16 @@ async function runCiHealDiagnosis({
   geminiModel = 'gemini-2.5-flash',
   actor = 'local-operator'
 }) {
-  const project = await Project.findById(projectId).lean();
-  if (!project) {
-    throw new AppError(404, 'NOT_FOUND', 'Project not found.');
-  }
+  const { drift, project, entriesByEnv } = await computeProjectDriftInternal(projectId, {
+    includeInternals: true
+  });
   if (!project.environments.includes(target) || !project.environments.includes(baseline)) {
     throw new AppError(400, 'VALIDATION_ERROR', 'Invalid target or baseline environment.');
   }
-
-  const drift = await computeProjectDrift(projectId);
-  const latestMap = await loadLatestSnapshotsFull(project._id, [target, baseline]);
-  if (!latestMap[target] || !latestMap[baseline]) {
+  if (!entriesByEnv[target] || !entriesByEnv[baseline]) {
     throw new AppError(409, 'INSUFFICIENT_SNAPSHOTS', 'Snapshots required for both environments.');
   }
 
-  const { entriesByEnv } = normalizeWithAliases(
-    latestMap,
-    [target, baseline],
-    project.aliases,
-    project.ignoredKeys
-  );
   const gateResult = evaluatePromotionGate({
     targetEnv: target,
     baselineEnv: baseline,
@@ -665,10 +656,88 @@ async function runCiHealDiagnosis({
     }
   });
 
+  publishProjectEvent(project._id, 'ci-heal.analyzed', {
+    target,
+    baseline,
+    decision: plan.decision,
+    mode: plan.mode,
+    score: plan.verification.afterScore,
+    actor
+  });
+
   return {
     ...plan,
     auditEventId: String(auditEvent._id)
   };
+}
+
+async function getKeyHistory({ projectId, key, environment = '', limit = 50 }) {
+  const project = await Project.findById(projectId).lean();
+  if (!project) {
+    throw new AppError(404, 'NOT_FOUND', 'Project not found.');
+  }
+  if (environment && !project.environments.includes(environment)) {
+    throw new AppError(400, 'VALIDATION_ERROR', `Unknown environment "${environment}".`);
+  }
+
+  const query = { projectId: project._id };
+  if (environment) {
+    query.environment = environment;
+  }
+  const [snapshots, auditEvents] = await Promise.all([
+    Snapshot.find(query).sort({ version: 1, createdAt: 1 }).lean(),
+    AuditEvent.find({ projectId: project._id, eventType: 'SNAPSHOT_INGESTED' })
+      .select('actor environment metadata.version')
+      .lean()
+  ]);
+
+  const actorByEnvVer = new Map();
+  for (const ev of auditEvents) {
+    actorByEnvVer.set(`${ev.environment}::${ev.metadata?.version}`, ev.actor || 'local-operator');
+  }
+
+  const history = computeKeyHistory(snapshots, key, environment ? [environment] : project.environments);
+  const boundedEvents = history.events.slice(-limit).map((ev) => ({
+    ...ev,
+    actor: actorByEnvVer.get(`${ev.environment}::${ev.version}`) || 'local-operator'
+  }));
+
+  return {
+    key: history.key,
+    events: boundedEvents
+  };
+}
+
+async function computeRollbackPatch({ projectId, environment, toVersion, format = 'env' }) {
+  const project = await Project.findById(projectId).lean();
+  if (!project) {
+    throw new AppError(404, 'NOT_FOUND', 'Project not found.');
+  }
+  if (!project.environments.includes(environment)) {
+    throw new AppError(400, 'VALIDATION_ERROR', `Unknown environment "${environment}".`);
+  }
+
+  const [latestSnap, targetHistSnap] = await Promise.all([
+    Snapshot.findOne({ projectId: project._id, environment }).sort({ version: -1 }).lean(),
+    Snapshot.findOne({ projectId: project._id, environment, version: toVersion }).lean()
+  ]);
+
+  if (!latestSnap || !targetHistSnap) {
+    throw new AppError(
+      404,
+      'NOT_FOUND',
+      `Snapshot version v${toVersion} or current snapshot not found for "${environment}".`
+    );
+  }
+
+  return generateRollbackPatch({
+    environment,
+    currentVersion: latestSnap.version,
+    toVersion,
+    currentEntries: latestSnap.entries || [],
+    toEntries: targetHistSnap.entries || [],
+    format
+  });
 }
 
 async function recordCiHealOutcome({ projectId, eventId, outcome, note = '', actor = 'local-engineer' }) {
@@ -699,6 +768,8 @@ module.exports = {
   runPromotionGate,
   simulateRemediation,
   compareProjectSnapshotVersions,
+  getKeyHistory,
+  computeRollbackPatch,
   runCodeCoverageScan,
   runMonitorCheck,
   compareLiveRuntime,

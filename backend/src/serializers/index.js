@@ -58,7 +58,8 @@ function serializeProject(project, latestSnapshots = {}) {
         'blockOnMediumInTarget',
         'blockOnSecretReuse',
         'enforceOnUpload',
-        'requiredKeys'
+        'requiredKeys',
+        'secretMaxAgeDays'
       ]),
       monitorConfig: pickAllowedFields(plain.monitorConfig || {}, [
         'enabled',
@@ -173,6 +174,24 @@ function serializeDriftResponse(drift) {
     ])
   );
 
+  const safeRotation = drift.secretRotation
+    ? {
+        secretMaxAgeDays: Number(drift.secretRotation.secretMaxAgeDays || 90),
+        records: (drift.secretRotation.records || []).map((rec) =>
+          pickAllowedFields(rec, [
+            'key',
+            'environment',
+            'firstSeenAt',
+            'lastRotatedAt',
+            'rotationCount',
+            'ageDays',
+            'stale',
+            'neverRotated'
+          ])
+        )
+      }
+    : { secretMaxAgeDays: 90, records: [] };
+
   return pickAllowedFields(
     {
       projectId: String(drift.projectId),
@@ -186,6 +205,7 @@ function serializeDriftResponse(drift) {
       },
       scores: drift.scores,
       findings: safeFindings,
+      secretRotation: safeRotation,
       summary: drift.summary
     },
     [
@@ -197,6 +217,7 @@ function serializeDriftResponse(drift) {
       'matrix',
       'scores',
       'findings',
+      'secretRotation',
       'summary'
     ]
   );
@@ -283,6 +304,59 @@ function serializeAuditEvent(event) {
   );
 }
 
+function serializeKeyHistoryResponse(res) {
+  return pickAllowedFields(
+    {
+      key: res.key,
+      events: (res.events || []).map((ev) => {
+        const isSecret = ev.classification === 'secret';
+        return pickAllowedFields(
+          {
+            environment: ev.environment,
+            version: ev.version,
+            createdAt: ev.createdAt,
+            eventType: ev.eventType,
+            classification: ev.classification,
+            type: ev.type,
+            secretRotated: Boolean(ev.secretRotated),
+            previousValue: isSecret ? null : ev.previousValue,
+            value: isSecret ? null : ev.value,
+            preview: isSecret ? ev.preview || null : null,
+            actor: ev.actor || 'local-operator'
+          },
+          [
+            'environment',
+            'version',
+            'createdAt',
+            'eventType',
+            'classification',
+            'type',
+            'secretRotated',
+            'previousValue',
+            'value',
+            'preview',
+            'actor'
+          ]
+        );
+      })
+    },
+    ['key', 'events']
+  );
+}
+
+function serializeRollbackResponse(res) {
+  return pickAllowedFields(res, [
+    'environment',
+    'fromVersion',
+    'toVersion',
+    'format',
+    'patch',
+    'restoredKeys',
+    'placeholders',
+    'removedKeys'
+  ]);
+}
+
 module.exports = {
   pickAllowedFields,
   serializeProject,
@@ -290,5 +364,7 @@ module.exports = {
   serializeDriftResponse,
   serializeFixResponse,
   serializeVersionCompareResponse,
-  serializeAuditEvent
+  serializeAuditEvent,
+  serializeKeyHistoryResponse,
+  serializeRollbackResponse
 };

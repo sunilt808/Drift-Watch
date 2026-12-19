@@ -20,7 +20,7 @@ export default class ErrorBoundary extends Component {
         <div className="page-main" style={{ paddingTop: '4rem', maxWidth: '640px' }}>
           <div className="card" role="alert">
             <div className="row-inline" style={{ marginBottom: '0.65rem' }}>
-              <AlertTriangle size={22} color="#f87171" />
+              <AlertTriangle size={20} style={{ color: 'var(--missing)' }} />
               <h2 style={{ margin: 0 }}>Console View Recovered Safely</h2>
             </div>
             <p className="muted" style={{ marginTop: 0 }}>
@@ -34,7 +34,7 @@ export default class ErrorBoundary extends Component {
                 window.location.assign('/');
               }}
             >
-              <RefreshCw size={15} /> Reload Console
+              <RefreshCw size={14} /> Reload Console
             </button>
           </div>
         </div>

@@ -1,7 +1,44 @@
 import { useState, useEffect } from 'react';
-import { ShieldCheck, ShieldX, Play, Save, Copy, Terminal, Sparkles, Bot } from 'lucide-react';
+import {
+  ShieldCheck,
+  ShieldX,
+  Play,
+  Save,
+  Copy,
+  Terminal,
+  Sparkles,
+  Bot,
+  CheckCircle2,
+  XCircle,
+  Lock
+} from 'lucide-react';
 import { runPromotionGate, updateProjectPolicies, runCiHeal, copyTextSafe } from '../api/client';
 import { useToast } from '../hooks/useToast';
+
+const REDACTED_TOKEN_RE = /(<REDACTED_[A-Z0-9_]+>|\[REDACTED_[A-Z0-9_]+\])/g;
+
+function renderRedactedText(text) {
+  const str = String(text || '');
+  const parts = str.split(REDACTED_TOKEN_RE);
+  return parts.map((part, idx) =>
+    part.startsWith('<REDACTED_') || part.startsWith('[REDACTED_') ? (
+      <span key={idx} className="redacted-pill">
+        {part}
+      </span>
+    ) : (
+      part
+    )
+  );
+}
+
+function scrubPreviewFallback(raw) {
+  if (!raw) return '';
+  return String(raw)
+    .replace(/(password|passwd|pwd|api_key|apikey|secret|token)(\s*[:=]\s*)(?:"[^"\r\n]+"|'[^'\r\n]+'|[^\s,;]+)/gi, '$1$2<REDACTED_SECRET>')
+    .replace(/\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9_]{6,}\b/g, '<REDACTED_STRIPE_KEY>')
+    .replace(/\bwhsec_[A-Za-z0-9_]{6,}\b/g, '<REDACTED_WEBHOOK_SECRET>')
+    .replace(/\bBearer\s+[A-Za-z0-9._-]{8,}\b/gi, 'Bearer <REDACTED_TOKEN>');
+}
 
 export default function PromotionGatePanel({ project, environments, onAuditRecorded }) {
   const toast = useToast();
@@ -136,9 +173,9 @@ export default function PromotionGatePanel({ project, environments, onAuditRecor
 
   const prCommentPreview = result
     ? [
-        `## DriftWatch PR Gate: ${result.status === 'PASSED' ? '✅ PASSED' : '❌ BLOCKED'} (${result.baselineEnv} → ${result.targetEnv})`,
+        `## DriftWatch PR Gate: ${result.status === 'PASSED' ? 'PASSED' : 'BLOCKED'} (${result.baselineEnv} -> ${result.targetEnv})`,
         `- **Sync Score:** ${result.syncScore.toFixed(1)}% (min ${result.policy.minSyncScore}%)`,
-        ...result.checks.map((c) => `- ${c.passed ? '✅' : '❌'} **${c.label}** — \`${c.actual}\``)
+        ...result.checks.map((c) => `- ${c.passed ? 'PASS' : 'BLOCK'} **${c.label}** - \`${c.actual}\``)
       ].join('\n')
     : '';
 
@@ -167,29 +204,46 @@ export default function PromotionGatePanel({ project, environments, onAuditRecor
     }
   }
 
+  const redactedLogPreview = healPlan
+    ? healPlan.redactedLog ||
+      healPlan.scrubbedLog ||
+      (Array.isArray(healPlan.evidence) && healPlan.evidence.length > 0
+        ? healPlan.evidence.join('\n')
+        : scrubPreviewFallback(ciFailureLog) || '# No raw CI failure log submitted; analyzed Drift Matrix findings.')
+    : '';
+
+  const confidencePct =
+    typeof healPlan?.confidenceScore === 'number'
+      ? Math.max(0, Math.min(100, Math.round(healPlan.confidenceScore * 100)))
+      : healPlan?.confidence === 'high'
+        ? 90
+        : healPlan?.confidence === 'medium'
+          ? 65
+          : 40;
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+    <div className="stack-lg">
       <section className="card" aria-label="Deployment promotion gate">
-        <div className="matrix-toolbar">
+        <div className="panel-header">
           <div>
-            <h2 style={{ margin: 0, fontSize: '1.12rem' }}>Pre-Deployment Promotion Gate</h2>
-            <div className="muted" style={{ fontSize: '0.82rem' }}>
+            <h2 className="panel-title">Pre-Deployment Promotion Gate</h2>
+            <div className="panel-sub">
               Enforce release readiness thresholds before promoting a baseline environment into production
             </div>
           </div>
-          <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap' }}>
+          <div className="row-actions">
             <button type="button" className="btn" onClick={handleSaveDefault} disabled={saving}>
-              <Save size={15} /> {saving ? 'Saving…' : 'Save Policy'}
+              <Save size={14} /> {saving ? 'Saving…' : 'Save Policy'}
             </button>
             <button type="button" className="btn btn-primary" onClick={handleRunGate} disabled={running || sameEnvSelected}>
-              <Play size={15} /> {running ? 'Evaluating…' : 'Run Promotion Gate'}
+              <Play size={14} /> {running ? 'Evaluating…' : 'Run Promotion Gate'}
             </button>
           </div>
         </div>
 
-        <div className="grid-2" style={{ gap: '0.9rem', marginTop: '0.75rem' }}>
+        <div className="grid-2" style={{ gap: '1rem' }}>
           <div className="card-subtle">
-            <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
+            <div className="form-grid-2">
               <div className="form-row">
                 <label htmlFor="gate-baseline">Promote From (Baseline)</label>
                 <select id="gate-baseline" className="select" value={baseline} onChange={(e) => setBaseline(e.target.value)}>
@@ -210,11 +264,12 @@ export default function PromotionGatePanel({ project, environments, onAuditRecor
 
             <div className="form-row">
               <label htmlFor="gate-min-score">
-                Minimum Sync Score Threshold: <strong>{minSyncScore}%</strong>
+                Minimum Sync Score Threshold: <strong className="mono">{minSyncScore}%</strong>
               </label>
               <input
                 id="gate-min-score"
                 type="range"
+                className="range-input"
                 min="0"
                 max="100"
                 step="5"
@@ -227,7 +282,7 @@ export default function PromotionGatePanel({ project, environments, onAuditRecor
               <label htmlFor="gate-req-keys">Required Release Keys (comma-separated)</label>
               <input
                 id="gate-req-keys"
-                className="input"
+                className="input mono"
                 placeholder="e.g. PORT, DB_HOST, JWT_SECRET, STRIPE_WEBHOOK_SECRET"
                 value={requiredKeysText}
                 onChange={(e) => setRequiredKeysText(e.target.value)}
@@ -235,21 +290,21 @@ export default function PromotionGatePanel({ project, environments, onAuditRecor
             </div>
           </div>
 
-          <div className="card-subtle" style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
-            <strong style={{ fontSize: '0.88rem' }}>Policy Guardrails</strong>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', cursor: 'pointer' }}>
+          <div className="card-subtle stack-sm">
+            <strong style={{ fontSize: '0.84rem' }}>Policy Guardrails</strong>
+            <label className="checkbox-row">
               <input type="checkbox" checked={blockOnHigh} onChange={(e) => setBlockOnHigh(e.target.checked)} />
               <span>Block if any <strong>HIGH</strong> risk finding targets <code>{target}</code></span>
             </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', cursor: 'pointer' }}>
+            <label className="checkbox-row">
               <input type="checkbox" checked={blockOnSecretReuse} onChange={(e) => setBlockOnSecretReuse(e.target.checked)} />
               <span>Block on <strong>Secret Reuse</strong> across dev/staging & prod</span>
             </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', cursor: 'pointer' }}>
+            <label className="checkbox-row">
               <input type="checkbox" checked={blockOnMedium} onChange={(e) => setBlockOnMedium(e.target.checked)} />
               <span>Strict Mode: also block on <strong>MEDIUM</strong> findings (localhost / debug / http://)</span>
             </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', cursor: 'pointer' }}>
+            <label className="checkbox-row">
               <input type="checkbox" checked={enforceOnUpload} onChange={(e) => setEnforceOnUpload(e.target.checked)} />
               <span>Enforce Gate on Snapshot Upload (returns <code>422 GATE_BLOCKED</code>)</span>
             </label>
@@ -271,53 +326,88 @@ export default function PromotionGatePanel({ project, environments, onAuditRecor
         )}
 
         {result && (
-          <div style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-            <div
-              className={`alert ${result.status === 'PASSED' ? 'alert-ok' : 'alert-error'}`}
-              style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                {result.status === 'PASSED' ? <ShieldCheck size={22} /> : <ShieldX size={22} />}
+          <div className="stack-md" style={{ marginTop: '0.95rem' }}>
+            <div className={`alert ${result.status === 'PASSED' ? 'alert-ok' : 'alert-error'} row-between`}>
+              <div className="row-inline">
+                {result.status === 'PASSED' ? <ShieldCheck size={20} /> : <ShieldX size={20} />}
                 <div>
-                  <strong style={{ fontSize: '1.05rem' }}>
+                  <strong style={{ fontSize: '1rem' }}>
                     GATE {result.status}: {result.baselineEnv} → {result.targetEnv}
                   </strong>
-                  <div style={{ fontSize: '0.83rem' }}>
+                  <div style={{ fontSize: '0.82rem' }}>
                     Sync Score: {result.syncScore.toFixed(1)}% · {result.summary.failedChecks} of {result.summary.totalChecks} checks failed
                   </div>
                 </div>
               </div>
 
-              <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+              <div className="row-actions">
                 <span className="chip">Recorded in MongoDB Audit Log</span>
                 {result.status === 'BLOCKED' && (
                   <button type="button" className="btn btn-primary btn-sm" onClick={() => handleRunHeal()} disabled={healing}>
-                    <Sparkles size={14} /> {healing ? 'Diagnosing…' : 'Diagnose & Auto-Heal with Gemini'}
+                    <Sparkles size={13} /> {healing ? 'Diagnosing…' : 'Diagnose & Auto-Heal with Gemini'}
                   </button>
                 )}
               </div>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-              {result.checks.map((chk) => (
+            <div className="card-subtle stack-sm">
+              <div className="row-between">
+                <span style={{ fontSize: '0.78rem', fontWeight: 700 }}>
+                  Sync Score vs Threshold ({result.syncScore.toFixed(1)}% / {result.policy.minSyncScore}% required)
+                </span>
+                <span className={`sev-badge ${result.syncScore >= result.policy.minSyncScore ? 'sev-INFO' : 'sev-HIGH'}`}>
+                  {result.syncScore >= result.policy.minSyncScore ? 'THRESHOLD MET' : 'BELOW THRESHOLD'}
+                </span>
+              </div>
+              <div className="gate-threshold-track" aria-label="Gate threshold progress">
+                <div
+                  className={`gate-threshold-fill ${result.syncScore >= result.policy.minSyncScore ? 'ok' : 'blocked'}`}
+                  style={{ width: `${Math.max(0, Math.min(100, result.syncScore))}%` }}
+                />
+                <div
+                  className="gate-threshold-marker"
+                  style={{ left: `${Math.max(0, Math.min(100, result.policy.minSyncScore))}%` }}
+                  title={`Min Sync Threshold: ${result.policy.minSyncScore}%`}
+                />
+              </div>
+              <div className="gate-threshold-axis">
+                <span className="muted mono">0%</span>
+                <span
+                  className="gate-threshold-label mono"
+                  style={{ left: `${Math.max(8, Math.min(92, result.policy.minSyncScore))}%` }}
+                >
+                  {result.policy.minSyncScore}% min
+                </span>
+                <span className="muted mono">100%</span>
+              </div>
+            </div>
+
+            <div className="gate-stepper" role="list" aria-label="Promotion gate pipeline stages">
+              {result.checks.map((chk, idx) => (
                 <div
                   key={chk.id}
-                  className="card-subtle"
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: '0.75rem',
-                    borderColor: chk.passed ? 'rgba(34, 197, 94, 0.4)' : 'rgba(239, 68, 68, 0.45)'
-                  }}
+                  role="listitem"
+                  className={`gate-stage ${chk.passed ? 'gate-stage-pass' : 'gate-stage-block'}`}
                 >
-                  <div>
-                    <span className={`sev-badge ${chk.passed ? 'sev-INFO' : 'sev-HIGH'}`} style={{ marginRight: '0.55rem' }}>
+                  <div className="row-between" style={{ marginBottom: '0.28rem' }}>
+                    <span className="row-inline" style={{ fontSize: '0.74rem', fontWeight: 700 }}>
+                      {chk.passed ? (
+                        <CheckCircle2 size={14} style={{ color: 'var(--ok-fg)' }} />
+                      ) : (
+                        <XCircle size={14} style={{ color: 'var(--missing-fg)' }} />
+                      )}
+                      Stage {idx + 1}
+                    </span>
+                    <span className={`sev-badge ${chk.passed ? 'sev-INFO' : 'sev-HIGH'}`}>
                       {chk.passed ? 'PASS' : 'BLOCK'}
                     </span>
-                    <span>{chk.label}</span>
                   </div>
-                  <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '0.84rem' }}>{chk.actual}</strong>
+                  <div style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text)' }}>
+                    {chk.label}
+                  </div>
+                  <div className="mono muted" style={{ fontSize: '0.74rem', marginTop: '0.22rem' }}>
+                    {chk.actual}
+                  </div>
                 </div>
               ))}
             </div>
@@ -327,10 +417,10 @@ export default function PromotionGatePanel({ project, environments, onAuditRecor
 
       {result?.status === 'BLOCKED' && (
         <section className="card" aria-label="Optional CI Failure Log Simulator">
-          <div className="matrix-toolbar" style={{ marginBottom: '0.5rem' }}>
+          <div className="panel-header">
             <div>
-              <h3 style={{ margin: 0, fontSize: '0.96rem' }}>Optional CI Log Context for Phased AI Decision Guardrails</h3>
-              <div className="muted" style={{ fontSize: '0.78rem' }}>
+              <h3 className="panel-title">Optional CI Log Context for Phased AI Decision Guardrails</h3>
+              <div className="panel-sub">
                 Test how credentials are scrubbed and how transient flakes, Terraform/K8s errors, or non-secret drift route safely
               </div>
             </div>
@@ -361,13 +451,13 @@ export default function PromotionGatePanel({ project, environments, onAuditRecor
           <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'flex-start', flexWrap: 'wrap' }}>
             <textarea
               className="textarea"
-              style={{ minHeight: '70px', flex: 1, minWidth: '240px' }}
+              style={{ minHeight: '72px', flex: 1, minWidth: '240px' }}
               placeholder="Paste optional raw CI log snippet to test scrubbing & decision routing..."
               value={ciFailureLog}
               onChange={(e) => setCiFailureLog(e.target.value)}
             />
             <button type="button" className="btn btn-primary" onClick={() => handleRunHeal()} disabled={healing}>
-              <Bot size={15} /> {healing ? 'Running RCA…' : 'Run CI Self-Healer'}
+              <Bot size={14} /> {healing ? 'Running RCA…' : 'Run CI Self-Healer'}
             </button>
           </div>
         </section>
@@ -377,12 +467,12 @@ export default function PromotionGatePanel({ project, environments, onAuditRecor
 
       {healPlan && (
         <section className="card" aria-label="Gemini CI Self-Healer analysis">
-          <div className="matrix-toolbar">
+          <div className="panel-header">
             <div>
-              <h3 style={{ margin: 0, fontSize: '1.08rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <Bot size={18} color="#38bdf8" /> CI Self-Healer Root Cause & Verified Patch Plan
+              <h3 className="panel-title row-inline">
+                <Bot size={17} style={{ color: 'var(--accent)' }} /> CI Self-Healer Root Cause & Verified Patch Plan
               </h3>
-              <div className="muted" style={{ fontSize: '0.8rem' }}>
+              <div className="panel-sub">
                 Raw secrets scrubbed before Gemini call; only non-secret config fixes can auto-apply on an isolated autofix PR
               </div>
             </div>
@@ -399,10 +489,6 @@ export default function PromotionGatePanel({ project, environments, onAuditRecor
                 {healPlan.decision || 'COMMENT_TICKET_ONLY'}
               </span>
               <span className="chip">Mode: {healPlan.mode}</span>
-              <span className="chip">Category: {healPlan.category || 'config_drift'} ({healPlan.risk || 'medium'})</span>
-              <span className="chip">
-                Confidence: {healPlan.confidence} ({typeof healPlan.confidenceScore === 'number' ? healPlan.confidenceScore.toFixed(2) : 'n/a'})
-              </span>
               <span className="sev-badge sev-INFO">
                 Score: {healPlan.verification.beforeScore.toFixed(1)}% → {healPlan.verification.afterScore.toFixed(1)}% (+{healPlan.verification.delta.toFixed(1)}%)
               </span>
@@ -421,23 +507,49 @@ export default function PromotionGatePanel({ project, environments, onAuditRecor
             </div>
           )}
 
-          <div className="card-subtle" style={{ marginBottom: '0.85rem' }}>
-            <div><strong>Root Cause Diagnosis:</strong> {healPlan.rootCause}</div>
-            {Array.isArray(healPlan.evidence) && healPlan.evidence.length > 0 && (
-              <div style={{ marginTop: '0.5rem', fontSize: '0.82rem' }}>
-                <strong>Evidence:</strong>
-                <ul style={{ margin: '0.25rem 0 0 1.2rem', padding: 0 }}>
-                  {healPlan.evidence.map((ev, idx) => (
-                    <li key={idx}><code>{ev}</code></li>
-                  ))}
-                </ul>
+          <div className="grid-2" style={{ marginBottom: '0.85rem' }}>
+            <div className="card-subtle stack-sm">
+              <div className="row-between">
+                <strong className="row-inline" style={{ fontSize: '0.83rem' }}>
+                  <Lock size={13} style={{ color: 'var(--accent)' }} /> Redacted Log Sent to Gemini
+                </strong>
+                <span className="chip chip-accent">Zero-Secret Scrubbed</span>
               </div>
-            )}
-            {healPlan.auditHashes && (
-              <div className="muted" style={{ marginTop: '0.5rem', fontSize: '0.76rem', fontFamily: 'var(--font-mono)' }}>
-                Audit Hashes — prompt: {healPlan.auditHashes.promptHash.slice(0, 16)}… · response: {healPlan.auditHashes.responseHash.slice(0, 16)}…
+              <div className="patch-viewer" role="region" aria-label="Scrubbed log output">
+                {redactedLogPreview.split(/\r?\n/).map((line, i) => (
+                  <div key={i} className="patch-line">
+                    <span className="patch-ln">{i + 1}</span>
+                    <span className="patch-secret-placeholder">{renderRedactedText(line)}</span>
+                  </div>
+                ))}
               </div>
-            )}
+            </div>
+
+            <div className="card-subtle stack-sm">
+              <div className="row-between">
+                <strong style={{ fontSize: '0.83rem' }}>RCA Classification & Confidence</strong>
+                <span className="chip mono">
+                  {healPlan.category || 'config_drift'} · risk: {healPlan.risk || 'medium'}
+                </span>
+              </div>
+              <div style={{ fontSize: '0.84rem' }}>
+                <strong>Root Cause:</strong> {renderRedactedText(healPlan.rootCause)}
+              </div>
+              <div>
+                <div className="row-between" style={{ fontSize: '0.75rem', marginBottom: '0.25rem' }}>
+                  <span className="muted">Confidence Meter ({healPlan.confidence})</span>
+                  <strong className="mono">{confidencePct}%</strong>
+                </div>
+                <div className="score-meter-track">
+                  <div className="score-meter-proj" style={{ width: `${confidencePct}%` }} />
+                </div>
+              </div>
+              {healPlan.auditHashes && (
+                <div className="muted mono" style={{ fontSize: '0.73rem' }}>
+                  Prompt: {healPlan.auditHashes.promptHash.slice(0, 14)}… · Resp: {healPlan.auditHashes.responseHash.slice(0, 14)}…
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="matrix-scroll" style={{ marginBottom: '0.85rem' }}>
@@ -454,9 +566,9 @@ export default function PromotionGatePanel({ project, environments, onAuditRecor
               <tbody>
                 {healPlan.proposedActions.map((act, idx) => (
                   <tr key={`${act.key}-${idx}`}>
-                    <td style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{act.key}</td>
+                    <td className="mono" style={{ fontWeight: 600 }}>{act.key}</td>
                     <td><span className="chip">{act.action}</span></td>
-                    <td style={{ fontFamily: 'var(--font-mono)' }}>{String(act.after ?? '')}</td>
+                    <td className="mono">{String(act.after ?? '')}</td>
                     <td>
                       <span className={`sev-badge ${act.safeToAutoApply ? 'sev-INFO' : 'sev-MEDIUM'}`}>
                         {act.safeToAutoApply ? 'AUTO-SAFE' : 'HUMAN / SECRET'}
@@ -470,8 +582,8 @@ export default function PromotionGatePanel({ project, environments, onAuditRecor
           </div>
 
           <div className="card-subtle">
-            <strong style={{ fontSize: '0.85rem' }}>Autonomous CI Verification Steps:</strong>
-            <ol style={{ margin: '0.4rem 0 0 1.25rem', padding: 0, fontSize: '0.84rem' }}>
+            <strong style={{ fontSize: '0.84rem' }}>Autonomous CI Verification Steps:</strong>
+            <ol style={{ margin: '0.4rem 0 0 1.25rem', padding: 0, fontSize: '0.83rem' }}>
               {healPlan.devopsSteps.map((step, idx) => (
                 <li key={idx}>{step}</li>
               ))}
@@ -481,23 +593,23 @@ export default function PromotionGatePanel({ project, environments, onAuditRecor
       )}
 
       <section className="card" aria-label="CI/CD pipeline integration">
-        <div className="matrix-toolbar" style={{ marginBottom: '0.55rem' }}>
-          <h3 style={{ margin: 0, fontSize: '1rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-            <Terminal size={16} color="#38bdf8" /> CI/CD Gate, Autonomous Self-Heal CLI & GitHub PR Comment
+        <div className="panel-header">
+          <h3 className="panel-title row-inline">
+            <Terminal size={15} style={{ color: 'var(--accent)' }} /> CI/CD Gate, Autonomous Self-Heal CLI & GitHub PR Comment
           </h3>
           <button type="button" className="btn btn-sm" onClick={handleCopyCurl}>
             <Copy size={13} /> {copiedCurl ? 'Copied!' : 'Copy API Gate Check'}
           </button>
         </div>
         <pre className="code-pre" style={{ marginBottom: '0.75rem' }}>{curlSnippet}</pre>
-        <div className="muted" style={{ fontSize: '0.8rem', marginBottom: '0.4rem' }}>
+        <div className="muted" style={{ fontSize: '0.79rem', marginBottom: '0.4rem' }}>
           Autonomous CI Heal CLI (zero DB; mirrored in <code>.github/workflows/ci-autofix.yml</code>):
         </div>
         <pre className="code-pre">{cliSnippet}</pre>
         {prCommentPreview && (
           <div style={{ marginTop: '0.85rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem' }}>
-              <span className="muted" style={{ fontSize: '0.8rem' }}>
+            <div className="row-between" style={{ marginBottom: '0.35rem' }}>
+              <span className="muted" style={{ fontSize: '0.79rem' }}>
                 GitHub PR Comment Preview:
               </span>
               <button type="button" className="btn btn-sm" onClick={handleCopyPrComment}>

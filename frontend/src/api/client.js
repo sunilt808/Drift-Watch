@@ -9,7 +9,7 @@ export class ApiError extends Error {
 }
 
 let activeRole = 'devops';
-let activeActor = 'sunil';
+let activeActor = import.meta.env?.VITE_DEFAULT_ACTOR || 'local-operator';
 
 export function setActorContext({ role, actor }) {
   if (role) activeRole = role;

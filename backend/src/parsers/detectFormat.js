@@ -56,7 +56,45 @@ function normalizeFormat(format) {
   return canonical;
 }
 
+const K8S_YAML_KIND_RE = /^\s*kind\s*:\s*['"]?(?:ConfigMap|Secret)['"]?(?:\s*(?:#.*)?)?$/m;
+const K8S_JSON_KIND_RE = /^\s*\{[\s\S]{0,2000}"kind"\s*:\s*"(?:ConfigMap|Secret)"/;
+
+/**
+ * Inspect raw config content to detect Kubernetes ConfigMap/Secret manifests.
+ *
+ * @param {string} rawText
+ * @returns {boolean}
+ */
+function looksLikeK8sManifest(rawText) {
+  if (typeof rawText !== 'string' || !rawText.trim()) {
+    return false;
+  }
+  const clean = rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
+  return K8S_YAML_KIND_RE.test(clean) || K8S_JSON_KIND_RE.test(clean);
+}
+
+/**
+ * Shared format resolver used by both CLI and HTTP API uploads:
+ * upgrades YAML/JSON payloads containing Kubernetes ConfigMap/Secret manifests to "k8s".
+ *
+ * @param {string} baseFormatOrFilename
+ * @param {string} rawText
+ * @param {{ isFilename?: boolean }} [options]
+ * @returns {'env'|'json'|'yaml'|'k8s'}
+ */
+function resolveCanonicalFormat(baseFormatOrFilename, rawText, { isFilename = false } = {}) {
+  const base = isFilename
+    ? detectFormatFromFilename(baseFormatOrFilename)
+    : normalizeFormat(baseFormatOrFilename);
+  if ((base === 'yaml' || base === 'json') && looksLikeK8sManifest(rawText)) {
+    return 'k8s';
+  }
+  return base;
+}
+
 module.exports = {
   detectFormatFromFilename,
-  normalizeFormat
+  normalizeFormat,
+  looksLikeK8sManifest,
+  resolveCanonicalFormat
 };

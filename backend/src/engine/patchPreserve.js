@@ -53,9 +53,14 @@ function setNestedValue(rootObj, keyPath, value) {
   cursor[leaf] = value;
 }
 
+const ENV_KEY_STRICT_RE = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
+
 function formatEnvScalar(value, quoteStyle = '') {
   if (value === null || value === undefined) return '';
   const str = String(value);
+  if (/[\r\n]/.test(str)) {
+    throw new Error('Multiline values are rejected in .env patches to prevent line injection.');
+  }
   if (quoteStyle === '"' || /[\s#]/.test(str)) {
     return `"${str.replace(/"/g, '\\"')}"`;
   }
@@ -68,6 +73,7 @@ function formatEnvScalar(value, quoteStyle = '') {
 /**
  * Update or append keys in a .env file while preserving existing comments, blank lines,
  * key ordering, export prefixes, and inline formatting.
+ * Aligns key grammar ([A-Za-z0-9_.-]) with parseEnv and rejects multiline or unsafe keys.
  *
  * @param {string} rawText
  * @param {Record<string, unknown>} updates
@@ -82,9 +88,15 @@ function patchEnvPreservingComments(rawText, updates) {
     lines.pop();
   }
 
+  for (const key of Object.keys(updates || {})) {
+    if (!ENV_KEY_STRICT_RE.test(key) || FORBIDDEN_PATH_SEGMENTS.has(key)) {
+      throw new Error(`Unsafe or invalid .env key "${key}" rejected.`);
+    }
+  }
+
   const remaining = new Map(Object.entries(updates || {}));
   const outLines = lines.map((line) => {
-    const match = /^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+    const match = /^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(.*)$/.exec(line);
     if (!match) return line;
     const [, prefix, key, rhs] = match;
     if (!remaining.has(key)) return line;

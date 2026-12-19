@@ -1,19 +1,22 @@
 #!/usr/bin/env node
 const fs = require('fs');
+const http = require('http');
+const https = require('https');
 const path = require('path');
 const crypto = require('crypto');
 const YAML = require('yaml');
 const { parseConfig } = require('../src/parsers');
-const { detectFormatFromFilename } = require('../src/parsers/detectFormat');
+const { resolveCanonicalFormat } = require('../src/parsers/detectFormat');
 const { flattenConfig } = require('../src/parsers/flatten');
 const { parseContractFile } = require('../src/parsers/contractFile');
 const { classifyEntry } = require('../src/security/classify');
 const { computeFingerprint } = require('../src/security/hmac');
 const { maskSecret } = require('../src/security/mask');
-const { buildDriftMatrix } = require('../src/engine/diff');
+const { buildDriftMatrix, compareSnapshotVersions } = require('../src/engine/diff');
 const { computeAllPairScores } = require('../src/engine/score');
 const { evaluateFindings } = require('../src/engine/rules');
 const { evaluateContractRules, evaluateBannedRules } = require('../src/engine/contracts');
+const { analyzeSecretRotation } = require('../src/engine/rotation');
 const { evaluatePromotionGate } = require('../src/engine/gate');
 const { diagnoseAndHealWithGemini } = require('../src/services/ciHealService');
 const {
@@ -27,7 +30,10 @@ const SEVERITY_RANK = { INFO: 0, LOW: 1, MEDIUM: 2, HIGH: 3 };
 const CLI_USAGE = [
   'Usage:',
   '  driftwatch scan --base <file> --target <file...> [--contract <schema.json|.env.example>] [--fail-on high|medium|low|none] [--format table|json|markdown] [--code <dir>] [--help]',
-  '  driftwatch heal --base <file> --target <file...> [--contract <schema.json|.env.example>] [--log <file>] [--phase shadow|reruns|pr_only] [--from-plan <heal-plan.json>] [--allow-keys <k1,k2>] [--apply] [--out <file>] [--format table|json|markdown] [--help]'
+  '  driftwatch heal --base <file> --target <file...> [--contract <schema.json|.env.example>] [--log <file>] [--phase shadow|reruns|pr_only] [--from-plan <heal-plan.json>] [--plan-out <heal-plan.json>] [--allow-keys <k1,k2>] [--apply] [--out <file>] [--format table|json|markdown] [--help]',
+  '  driftwatch push --project <id> --env <name> --file <path> --server <url> [--token-env DRIFTWATCH_TOKEN] [--baseline <env>] [--enforce] [--no-dedupe] [--insecure] [--format table|json] [--help]',
+  '  driftwatch history --file-a <path> --file-b <path> [--format table|json] [--help]',
+  '  driftwatch install-hook [--dir <repoDir>] [--force] [--help]'
 ].join('\n');
 
 function parseCliArgs(argv) {
@@ -44,10 +50,25 @@ function parseCliArgs(argv) {
     codeDir: null,
     logFile: null,
     fromPlan: null,
+    planOut: null,
     allowKeys: [],
     phase: process.env.HEAL_PHASE || 'shadow',
     apply: false,
-    outFile: null
+    outFile: null,
+    project: null,
+    env: null,
+    file: null,
+    server: null,
+    tokenEnv: 'DRIFTWATCH_TOKEN',
+    forbiddenTokenFlag: false,
+    dedupe: true,
+    enforce: false,
+    baseline: '',
+    insecure: false,
+    fileA: null,
+    fileB: null,
+    force: false,
+    hookDir: process.cwd()
   };
 
   for (let i = 1; i < args.length; i += 1) {
@@ -70,6 +91,8 @@ function parseCliArgs(argv) {
       opts.logFile = args[++i];
     } else if (token === '--from-plan') {
       opts.fromPlan = args[++i];
+    } else if (token === '--plan-out') {
+      opts.planOut = args[++i];
     } else if (token === '--allow-keys') {
       opts.allowKeys = String(args[++i] || '')
         .split(',')
@@ -81,6 +104,37 @@ function parseCliArgs(argv) {
       opts.apply = true;
     } else if (token === '--out') {
       opts.outFile = args[++i];
+    } else if (token === '--project' || token === '-p') {
+      opts.project = args[++i];
+    } else if (token === '--env' || token === '-e') {
+      opts.env = args[++i];
+    } else if (token === '--file') {
+      opts.file = args[++i];
+    } else if (token === '--server' || token === '-s') {
+      opts.server = args[++i];
+    } else if (token === '--token-env') {
+      opts.tokenEnv = args[++i] || 'DRIFTWATCH_TOKEN';
+    } else if (token === '--token') {
+      opts.forbiddenTokenFlag = true;
+      i += 1;
+    } else if (token === '--dedupe') {
+      opts.dedupe = true;
+    } else if (token === '--no-dedupe') {
+      opts.dedupe = false;
+    } else if (token === '--enforce') {
+      opts.enforce = true;
+    } else if (token === '--baseline') {
+      opts.baseline = String(args[++i] || '');
+    } else if (token === '--insecure') {
+      opts.insecure = true;
+    } else if (token === '--file-a') {
+      opts.fileA = args[++i];
+    } else if (token === '--file-b') {
+      opts.fileB = args[++i];
+    } else if (token === '--force') {
+      opts.force = true;
+    } else if (token === '--dir') {
+      opts.hookDir = args[++i] || process.cwd();
     } else if (token === '--help' || token === '-h') {
       opts.help = true;
     }
@@ -102,11 +156,37 @@ function inferEnvLabel(filePath, used) {
   return candidate;
 }
 
+function readPlanFileDecoded(filePath) {
+  const buf = fs.readFileSync(path.resolve(filePath));
+  let text;
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    text = buf.subarray(3).toString('utf8');
+  } else if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    text = buf.subarray(2).toString('utf16le');
+  } else if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    const body = Buffer.from(buf.subarray(2));
+    for (let i = 0; i + 1 < body.length; i += 2) {
+      const tmp = body[i];
+      body[i] = body[i + 1];
+      body[i + 1] = tmp;
+    }
+    text = body.toString('utf16le');
+  } else if (buf.length >= 4 && buf[1] === 0 && buf[3] === 0) {
+    text = buf.toString('utf16le');
+  } else {
+    text = buf.toString('utf8');
+  }
+
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    throw new Error(`Invalid JSON in --from-plan file (${err?.name || 'SyntaxError'}).`);
+  }
+}
+
 function ingestLocalFile(filePath, ephemeralKey, ephemeralPepper) {
   const raw = fs.readFileSync(filePath, 'utf8');
-  const detected = detectFormatFromFilename(filePath);
-  const format =
-    detected === 'yaml' && /^kind:\s*(?:ConfigMap|Secret)\b/m.test(raw) ? 'k8s' : detected;
+  const format = resolveCanonicalFormat(filePath, raw, { isFilename: true });
   const parsed = parseConfig(raw, format);
   const forcedSecrets = new Set(parsed.forcedSecretKeys || []);
   const flat = flattenConfig(parsed.data, { typeInferred: parsed.typeInferred });
@@ -359,11 +439,19 @@ function runScanSync(opts, ephemeralKey, ephemeralPepper) {
     codeFindings = scanRes.findings;
   }
 
+  const rotationSnapshots = environments.map((env) => ({
+    environment: env,
+    version: 1,
+    createdAt: new Date(),
+    entries: entriesByEnv[env]
+  }));
+  const rotation = analyzeSecretRotation(rotationSnapshots);
+
   const { findings, severityCounts } = evaluateFindings({
     rows: matrix.rows,
     entriesByEnv,
     environments,
-    extraFindings: [...contractFindings, ...bannedFindings, ...codeFindings]
+    extraFindings: [...contractFindings, ...bannedFindings, ...codeFindings, ...rotation.findings]
   });
 
   const threshold = SEVERITY_RANK[opts.failOn.toUpperCase()];
@@ -391,13 +479,266 @@ function resolveCombinedAllowlist(opts, scanRes) {
   return combined.size > 0 ? combined : null;
 }
 
+const HOOK_MARKER = '# DRIFTWATCH_PRE_COMMIT_HOOK_V1';
+
+function sendJsonRequest(urlObj, payload, { token = '', insecure = false } = {}) {
+  const isHttps = urlObj.protocol === 'https:';
+  const transport = isHttps ? https : http;
+  const serializedBody = JSON.stringify(payload);
+
+  const headers = {
+    'Content-Type': 'application/json',
+    'Content-Length': Buffer.byteLength(serializedBody, 'utf8')
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  return new Promise((resolve, reject) => {
+    const req = transport.request(
+      {
+        hostname: urlObj.hostname,
+        port: urlObj.port || (isHttps ? 443 : 80),
+        path: `${urlObj.pathname}${urlObj.search}`,
+        method: 'POST',
+        headers,
+        timeout: 15000,
+        ...(isHttps ? { rejectUnauthorized: !insecure } : {})
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (d) => chunks.push(d));
+        res.on('end', () => {
+          const raw = Buffer.concat(chunks).toString('utf8');
+          let body = null;
+          if (raw) {
+            try {
+              body = JSON.parse(raw);
+            } catch {
+              body = null;
+            }
+          }
+          resolve({ status: res.statusCode || 0, body });
+        });
+      }
+    );
+    req.on('timeout', () => req.destroy(new Error('Request timed out after 15s.')));
+    req.on('error', reject);
+    req.write(serializedBody);
+    req.end();
+  });
+}
+
+async function runPushCommand(opts, io) {
+  if (opts.forbiddenTokenFlag) {
+    io.err('Error: Do not pass raw --token on CLI; set an env var and use --token-env <VAR>.');
+    return 2;
+  }
+  if (!opts.project || !opts.env || !opts.file || !opts.server) {
+    io.err('Error: push requires --project <id>, --env <name>, --file <path>, and --server <url>.');
+    return 2;
+  }
+
+  let serverUrl;
+  try {
+    serverUrl = new URL(opts.server);
+    if (serverUrl.protocol !== 'http:' && serverUrl.protocol !== 'https:') {
+      throw new Error('Only http:// and https:// server URLs are supported.');
+    }
+  } catch (err) {
+    io.err(`Error: Invalid --server URL (${err.message}).`);
+    return 2;
+  }
+
+  if (opts.insecure && serverUrl.protocol === 'https:') {
+    io.err('[WARN] TLS certificate verification disabled via --insecure.');
+  }
+
+  const resolvedFile = path.resolve(opts.file);
+  if (!fs.existsSync(resolvedFile)) {
+    io.err(`Error: Config file not found: ${resolvedFile}`);
+    return 2;
+  }
+
+  const rawContent = fs.readFileSync(resolvedFile, 'utf8');
+  const format = resolveCanonicalFormat(resolvedFile, rawContent, { isFilename: true });
+  const envVarName = opts.tokenEnv || 'DRIFTWATCH_TOKEN';
+  const token = String(process.env[envVarName] || '').trim();
+
+  const qs = new URLSearchParams();
+  if (opts.dedupe) qs.set('dedupe', 'true');
+  if (opts.enforce) qs.set('enforce', 'true');
+  if (opts.baseline) qs.set('baseline', opts.baseline);
+  const basePath = serverUrl.pathname.replace(/\/+$/, '');
+  serverUrl.pathname = `${basePath}/api/projects/${encodeURIComponent(opts.project)}/snapshots`;
+  serverUrl.search = qs.toString() ? `?${qs.toString()}` : '';
+
+  try {
+    const resp = await sendJsonRequest(
+      serverUrl,
+      { environment: opts.env, format, content: rawContent },
+      { token, insecure: opts.insecure }
+    );
+
+    const safeOut = {
+      status: resp.status,
+      projectId: opts.project,
+      environment: opts.env,
+      version: resp.body?.snapshot?.version ?? resp.body?.error?.details?.snapshot?.version ?? null,
+      deduplicated: Boolean(resp.body?.deduplicated ?? resp.body?.error?.details?.deduplicated),
+      score: resp.body?.score ?? resp.body?.error?.details?.score ?? null,
+      gateVerdict: resp.body?.gateVerdict ?? resp.body?.error?.details?.gateVerdict ?? null
+    };
+
+    if (resp.status === 422 && resp.body?.error?.code === 'GATE_BLOCKED') {
+      io.out(
+        opts.format === 'json'
+          ? JSON.stringify({ ...safeOut, gateBlocked: true }, null, 2)
+          : `DriftWatch Push: saved ${opts.env} v${safeOut.version ?? '?'} — Promotion Gate BLOCKED (score=${safeOut.score?.score ?? 'n/a'}%).`
+      );
+      return 1;
+    }
+
+    if (resp.status < 200 || resp.status >= 300) {
+      io.err(
+        `DriftWatch push failed: HTTP ${resp.status} (${resp.body?.error?.code || 'ERROR'}): ${resp.body?.error?.message || 'Request rejected.'}`
+      );
+      return 2;
+    }
+
+    if (opts.format === 'json') {
+      io.out(JSON.stringify(safeOut, null, 2));
+    } else {
+      const scoreText = safeOut.score ? `${safeOut.score.score.toFixed(1)}% vs ${safeOut.score.baseline}` : 'n/a';
+      io.out(
+        `DriftWatch Push: ${opts.env} v${safeOut.version} (${safeOut.deduplicated ? 'deduplicated' : 'created'}) | Sync=${scoreText} | Gate=${safeOut.gateVerdict?.status || 'UNKNOWN'}`
+      );
+    }
+
+    if (opts.enforce && safeOut.gateVerdict?.status === 'BLOCKED') {
+      return 1;
+    }
+    return 0;
+  } catch (err) {
+    io.err(`DriftWatch push network/TLS error: ${err.message}`);
+    return 2;
+  }
+}
+
+function runHistoryCommand(opts, io) {
+  if (!opts.fileA || !opts.fileB) {
+    io.err('Error: history requires --file-a <path> and --file-b <path>.');
+    return 2;
+  }
+  const pathA = path.resolve(opts.fileA);
+  const pathB = path.resolve(opts.fileB);
+  if (!fs.existsSync(pathA) || !fs.existsSync(pathB)) {
+    io.err('Error: One or both history files do not exist.');
+    return 2;
+  }
+  const ephemeralKey = crypto.randomBytes(16).toString('hex');
+  const ephemeralPepper = crypto.randomBytes(32).toString('hex');
+  const snapA = ingestLocalFile(pathA, ephemeralKey, ephemeralPepper);
+  const snapB = ingestLocalFile(pathB, ephemeralKey, ephemeralPepper);
+
+  const cmp = compareSnapshotVersions(
+    { environment: path.basename(pathA), version: 1, entries: snapA.entries },
+    { environment: path.basename(pathB), version: 2, entries: snapB.entries }
+  );
+  const safeChanges = cmp.changes.map((c) => ({
+    key: c.key,
+    changeType: c.changeType,
+    isSecret: c.isSecret,
+    before: c.before?.classification === 'secret' ? c.before.preview || '••••' : c.before?.value ?? null,
+    after: c.after?.classification === 'secret' ? c.after.preview || '••••' : c.after?.value ?? null
+  }));
+  const payload = {
+    fromFile: path.basename(pathA),
+    toFile: path.basename(pathB),
+    counts: cmp.counts,
+    changes: safeChanges
+  };
+
+  if (opts.format === 'json') {
+    io.out(JSON.stringify(payload, null, 2));
+  } else {
+    io.out(
+      `DriftWatch History (${payload.fromFile} -> ${payload.toFile}): +${cmp.counts.added} added, ~${cmp.counts.modified} changed, -${cmp.counts.removed} removed`
+    );
+    for (const c of safeChanges) {
+      io.out(`  [${c.changeType.toUpperCase()}] ${c.key}: ${c.before} -> ${c.after}`);
+    }
+  }
+  return 0;
+}
+
+function runInstallHookCommand(opts, io) {
+  const repoRoot = path.resolve(opts.hookDir || process.cwd());
+  const gitDir = path.join(repoRoot, '.git');
+  if (!fs.existsSync(gitDir)) {
+    io.err(`Error: Not a git repository root (${repoRoot}).`);
+    return 2;
+  }
+  const hooksDir = path.join(gitDir, 'hooks');
+  fs.mkdirSync(hooksDir, { recursive: true });
+  const hookPath = path.join(hooksDir, 'pre-commit');
+
+  if (fs.existsSync(hookPath)) {
+    const existing = fs.readFileSync(hookPath, 'utf8');
+    if (!existing.includes(HOOK_MARKER) && !opts.force) {
+      io.err(
+        `Refusing to overwrite foreign pre-commit hook at ${hookPath} without --force.`
+      );
+      return 2;
+    }
+  }
+
+  const hookScript = [
+    '#!/bin/sh',
+    HOOK_MARKER,
+    '# Verify staged config files before commit (bypass intentionally with git commit --no-verify)',
+    'STAGED=$(git diff --cached --name-only --diff-filter=ACMR | grep -E "(\\.env(\\..*)?$|\\.(json|ya?ml)$)" || true)',
+    'if [ -z "$STAGED" ]; then',
+    '  exit 0',
+    'fi',
+    'if [ -f sample-data/staging.yaml ] && [ -f sample-data/prod.json ] && [ -f backend/bin/driftwatch.js ]; then',
+    '  echo "DriftWatch pre-commit: staged config change detected; running scan..."',
+    '  node backend/bin/driftwatch.js scan --base sample-data/staging.yaml --target sample-data/prod.json --fail-on high || {',
+    '    echo "Commit blocked by DriftWatch HIGH drift check. Re-run with --no-verify to bypass intentionally."',
+    '    exit 1',
+    '  }',
+    'fi',
+    'exit 0',
+    ''
+  ].join('\n');
+
+  fs.writeFileSync(hookPath, hookScript, 'utf8');
+  try {
+    fs.chmodSync(hookPath, 0o755);
+  } catch {
+    // chmod is best-effort on Windows filesystems
+  }
+  io.out(`Installed DriftWatch pre-commit hook at ${hookPath}`);
+  return 0;
+}
+
 async function runCliAsync(argv = process.argv, io = { out: console.log, err: console.error }) {
   const opts = parseCliArgs(argv);
+
+  if (!opts.help && opts.command === 'push') {
+    return runPushCommand(opts, io);
+  }
+  if (!opts.help && opts.command === 'history') {
+    return runHistoryCommand(opts, io);
+  }
+  if (!opts.help && opts.command === 'install-hook') {
+    return runInstallHookCommand(opts, io);
+  }
 
   // Support --from-plan without requiring --base/--target when formatting a previously computed plan
   if (!opts.help && opts.command === 'heal' && opts.fromPlan && !opts.apply && !opts.base && opts.targets.length === 0) {
     try {
-      const savedPlan = JSON.parse(fs.readFileSync(path.resolve(opts.fromPlan), 'utf8'));
+      const savedPlan = readPlanFileDecoded(opts.fromPlan);
       io.out(formatHealOutput(savedPlan, savedPlan.appliedSummary || null, opts.format));
       return 0;
     } catch (err) {
@@ -450,9 +791,7 @@ async function runCliAsync(argv = process.argv, io = { out: console.log, err: co
 
     const healPhase = opts.phase || 'shadow';
     const allowlistSet = resolveCombinedAllowlist(opts, scanRes);
-    const savedPlanRoot = opts.fromPlan
-      ? JSON.parse(fs.readFileSync(path.resolve(opts.fromPlan), 'utf8'))
-      : null;
+    const savedPlanRoot = opts.fromPlan ? readPlanFileDecoded(opts.fromPlan) : null;
 
     const rawFailureLog = opts.logFile ? fs.readFileSync(path.resolve(opts.logFile), 'utf8') : '';
     const targetPlans = [];
@@ -525,6 +864,10 @@ async function runCliAsync(argv = process.argv, io = { out: console.log, err: co
 
     if (targetPlans.length === 1) {
       const only = targetPlans[0];
+      if (opts.planOut) {
+        const planPayload = { ...only, ...(only.appliedSummary ? { appliedSummary: only.appliedSummary } : {}) };
+        fs.writeFileSync(path.resolve(opts.planOut), `${JSON.stringify(planPayload, null, 2)}\n`, 'utf8');
+      }
       io.out(formatHealOutput(only, only.appliedSummary, opts.format));
       return 0;
     }
@@ -561,6 +904,10 @@ async function runCliAsync(argv = process.argv, io = { out: console.log, err: co
         }
       : null;
 
+    if (opts.planOut) {
+      const planPayload = { ...aggregatePlan, ...(aggSummary ? { appliedSummary: aggSummary } : {}) };
+      fs.writeFileSync(path.resolve(opts.planOut), `${JSON.stringify(planPayload, null, 2)}\n`, 'utf8');
+    }
     io.out(formatHealOutput(aggregatePlan, aggSummary, opts.format));
     return 0;
   } catch (err) {

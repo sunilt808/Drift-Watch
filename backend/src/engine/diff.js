@@ -44,7 +44,11 @@ function compareEntries(a, b) {
       return { compatible: true, equal: false };
     }
     const bothEmpty = Boolean(a.flags?.isEmpty) && Boolean(b.flags?.isEmpty);
-    const equal = bothEmpty || compareFingerprints(a.fingerprint, b.fingerprint);
+    const simulatedMatch =
+      a.classification === 'secret' &&
+      b.classification === 'secret' &&
+      (Boolean(a.simulatedEqual) || Boolean(b.simulatedEqual));
+    const equal = bothEmpty || simulatedMatch || compareFingerprints(a.fingerprint, b.fingerprint);
     return { compatible: true, equal };
   }
 

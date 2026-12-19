@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import MatrixRow from './MatrixRow';
 
 const INITIAL_PAGE_SIZE = 100;
@@ -13,6 +13,7 @@ export default function DriftMatrix({
   onSelectKey
 }) {
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_PAGE_SIZE);
+  const scrollWrapRef = useRef(null);
 
   const prodEnvs = useMemo(
     () => drift.environments.filter((e) => /^(?:prod|production)$/i.test(e)),
@@ -60,31 +61,71 @@ export default function DriftMatrix({
     [filteredRows, visibleLimit]
   );
 
+  const stepRow = useCallback(
+    (direction) => {
+      if (displayedRows.length === 0) return;
+      const currentIndex = displayedRows.findIndex((r) => r.key === selectedKey);
+      let nextIndex = 0;
+      if (direction === 'down') {
+        nextIndex = currentIndex < 0 ? 0 : Math.min(displayedRows.length - 1, currentIndex + 1);
+      } else {
+        nextIndex = currentIndex <= 0 ? 0 : currentIndex - 1;
+      }
+      const nextRow = displayedRows[nextIndex];
+      if (!nextRow) return;
+      onSelectKey(nextRow.key);
+      const tr = document.getElementById(`matrix-row-${nextRow.key}`);
+      if (tr) {
+        tr.focus({ preventScroll: false });
+      }
+    },
+    [displayedRows, selectedKey, onSelectKey]
+  );
+
+  const handleTableKeyDown = useCallback(
+    (e) => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      if (displayedRows.length === 0) return;
+      e.preventDefault();
+      stepRow(e.key === 'ArrowDown' ? 'down' : 'up');
+    },
+    [displayedRows.length, stepRow]
+  );
+
+  useEffect(() => {
+    function onWindowKeyDown(e) {
+      if (e.defaultPrevented) return;
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      if (displayedRows.length === 0) return;
+
+      const activeEl = document.activeElement;
+      const tag = activeEl?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || activeEl?.isContentEditable) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"]')) {
+        return;
+      }
+      const insideMatrix = Boolean(scrollWrapRef.current?.contains(activeEl));
+      if (!insideMatrix && !selectedKey) {
+        return;
+      }
+      e.preventDefault();
+      stepRow(e.key === 'ArrowDown' ? 'down' : 'up');
+    }
+
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => window.removeEventListener('keydown', onWindowKeyDown);
+  }, [displayedRows.length, selectedKey, stepRow]);
+
   return (
     <section className="card" aria-label="Drift Matrix">
-      <div className="matrix-toolbar">
+      <div className="panel-header">
         <div>
-          <h2 style={{ margin: 0, fontSize: '1.1rem' }}>Cross-Environment Drift Matrix</h2>
-          <div className="muted" style={{ fontSize: '0.8rem' }}>
-            Showing {displayedRows.length} of {filteredRows.length} matching keys ({drift.matrix.rows.length} total) — click any row for side-by-side slide-over inspector
+          <h2 className="panel-title">Cross-Environment Drift Matrix</h2>
+          <div className="panel-sub">
+            Showing {displayedRows.length} of {filteredRows.length} matching keys ({drift.matrix.rows.length} total) — select or use <span className="kbd">↑</span> <span className="kbd">↓</span> to inspect
           </div>
-        </div>
-
-        <div className="filter-group" role="group" aria-label="Matrix filters">
-          {filterTabs.map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              className={`filter-pill ${filter === f.id ? 'active' : ''}`}
-              onClick={() => {
-                onFilterChange(f.id);
-                setVisibleLimit(INITIAL_PAGE_SIZE);
-              }}
-            >
-              <span>{f.label}</span>
-              <span className="tab-badge">{f.count}</span>
-            </button>
-          ))}
         </div>
 
         <input
@@ -101,18 +142,37 @@ export default function DriftMatrix({
         />
       </div>
 
-      <div className="matrix-scroll">
+      <div className="matrix-toolbar">
+        <div className="filter-group" role="group" aria-label="Matrix filters">
+          {filterTabs.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              className={`filter-pill ${filter === f.id ? 'active' : ''}`}
+              onClick={() => {
+                onFilterChange(f.id);
+                setVisibleLimit(INITIAL_PAGE_SIZE);
+              }}
+            >
+              <span>{f.label}</span>
+              <span className="tab-badge">{f.count}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div ref={scrollWrapRef} className="matrix-scroll" onKeyDown={handleTableKeyDown}>
         <table className="matrix-table">
           <thead>
             <tr>
               <th className="matrix-key-col">Key Path</th>
               {drift.environments.map((env) => {
-                const meta = drift.latestVersions[env];
+                const meta = drift.latestVersions?.[env];
                 return (
                   <th key={env}>
                     {env}{' '}
                     {meta && (
-                      <span className="muted" style={{ fontWeight: 400 }}>
+                      <span className="muted mono" style={{ fontWeight: 400, fontSize: '0.7rem' }}>
                         (v{meta.version} · {meta.format})
                       </span>
                     )}
@@ -157,8 +217,8 @@ export default function DriftMatrix({
 
       {filteredRows.length > visibleLimit && (
         <div className="row-between" style={{ marginTop: '0.85rem' }}>
-          <span className="muted" style={{ fontSize: '0.82rem' }}>
-            Rendered {displayedRows.length} of {filteredRows.length} keys for smooth 60fps scrolling
+          <span className="muted" style={{ fontSize: '0.8rem' }}>
+            Rendered {displayedRows.length} of {filteredRows.length} keys
           </span>
           <button
             type="button"

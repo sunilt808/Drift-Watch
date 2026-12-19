@@ -91,7 +91,8 @@ const gatePolicySchema = z.object({
   blockOnMediumInTarget: z.boolean().default(false),
   blockOnSecretReuse: z.boolean().default(true),
   enforceOnUpload: z.boolean().default(false),
-  requiredKeys: z.array(z.string().trim().min(1)).max(50).default([])
+  requiredKeys: z.array(z.string().trim().min(1)).max(50).default([]),
+  secretMaxAgeDays: z.coerce.number().int().min(1).max(3650).default(90)
 });
 
 const bannedRuleSchema = z.object({
@@ -200,6 +201,24 @@ const ciHealOutcomeSchema = z.object({
   note: z.string().trim().max(200).optional().default('')
 });
 
+const trendsQuerySchema = z.object({
+  pair: z.string().trim().max(80).optional().default(''),
+  limit: z.coerce.number().int().min(1).max(200).optional().default(30)
+});
+
+const keyParamSchema = z.string().trim().min(1, 'Key path is required.').max(200);
+
+const keyHistoryQuerySchema = z.object({
+  environment: z.string().trim().max(30).optional().default(''),
+  limit: z.coerce.number().int().min(1).max(100).optional().default(50)
+});
+
+const rollbackQuerySchema = z.object({
+  environment: z.string().trim().min(1, 'Environment query param is required.'),
+  toVersion: z.coerce.number().int().min(1, 'Target version must be >= 1.'),
+  format: z.string().trim().optional().default('env')
+});
+
 module.exports = {
   objectIdSchema,
   createProjectSchema,
@@ -217,5 +236,9 @@ module.exports = {
   runGateSchema,
   simulateFixSchema,
   ciHealSchema,
-  ciHealOutcomeSchema
+  ciHealOutcomeSchema,
+  trendsQuerySchema,
+  keyParamSchema,
+  keyHistoryQuerySchema,
+  rollbackQuerySchema
 };
