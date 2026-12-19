@@ -8,12 +8,14 @@ import {
   FolderGit2,
   Layers,
   Lock,
-  Activity
+  Activity,
+  Shuffle
 } from 'lucide-react';
 import {
   listProjects,
   createProject,
   deleteProject,
+  listDemoDatasets,
   seedDemoProject
 } from '../api/client';
 import { useToast } from '../hooks/useToast';
@@ -31,6 +33,13 @@ export default function ProjectListPage({ onProjectsChange }) {
   const [envInput, setEnvInput] = useState('dev, staging, prod');
   const [formError, setFormError] = useState('');
   const [creating, setCreating] = useState(false);
+  const [datasets, setDatasets] = useState([
+    { key: 'payments-api', label: 'Payments API (.env / .json / .yaml)' },
+    { key: 'auth-gateway', label: 'Auth Gateway (OAuth2 + Redis + Rate Limit)' },
+    { key: 'ml-inference-worker', label: 'ML Inference Worker (K8s / GPU / Vector)' }
+  ]);
+  const [selectedDataset, setSelectedDataset] = useState('random');
+  const [lastSeededKey, setLastSeededKey] = useState('');
   const [seeding, setSeeding] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
@@ -40,9 +49,15 @@ export default function ProjectListPage({ onProjectsChange }) {
     try {
       setLoading(true);
       setError('');
-      const res = await listProjects();
-      const items = res.projects || [];
+      const [projRes, demoRes] = await Promise.all([
+        listProjects(),
+        listDemoDatasets().catch(() => null)
+      ]);
+      const items = projRes.projects || [];
       setProjects(items);
+      if (demoRes?.datasets?.length) {
+        setDatasets(demoRes.datasets);
+      }
       if (onProjectsChange) onProjectsChange(items);
     } catch (err) {
       setError(err.message);
@@ -81,12 +96,16 @@ export default function ProjectListPage({ onProjectsChange }) {
     try {
       setSeeding(true);
       setError('');
-      const res = await seedDemoProject();
+      const res = await seedDemoProject({
+        dataset: selectedDataset,
+        exclude: selectedDataset === 'random' ? lastSeededKey : ''
+      });
+      setLastSeededKey(res.datasetKey || res.project?.name || '');
       if (onProjectsChange) {
         const listRes = await listProjects();
         onProjectsChange(listRes.projects || []);
       }
-      toast.success(`Loaded "${res.project.name}" workspace with 3 environment snapshots.`);
+      toast.success(`Loaded "${res.project.name}" (${selectedDataset === 'random' ? 'random pick' : 'preset'}) with 3 environment snapshots.`);
       navigate(`/projects/${res.project.id}`);
     } catch (err) {
       setError(err.message);
@@ -175,18 +194,36 @@ export default function ProjectListPage({ onProjectsChange }) {
             Audit <code>.env</code>, <code>JSON</code>, and <code>YAML</code> snapshots across environments, quantify Sync Score drift, catch production misconfigurations, and generate safe placeholder patches—with zero raw secrets persisted.
           </div>
         </div>
-        <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', alignItems: 'center' }}>
           <button type="button" className="btn" onClick={() => setShowCreate((v) => !v)}>
             <Plus size={16} /> {showCreate ? 'Hide Form' : 'New Project'}
           </button>
+          <select
+            aria-label="Sample dataset selector"
+            className="select"
+            style={{ width: 'auto', minWidth: '215px', paddingBlock: '0.48rem' }}
+            value={selectedDataset}
+            onChange={(e) => setSelectedDataset(e.target.value)}
+          >
+            <option value="random">Random Sample (Rotate All 3)</option>
+            {datasets.map((d) => (
+              <option key={d.key} value={d.key}>
+                {d.label}
+              </option>
+            ))}
+          </select>
           <button
             type="button"
             className="btn btn-primary"
             onClick={handleSeedDemo}
             disabled={seeding}
           >
-            <Sparkles size={16} />
-            {seeding ? 'Loading Sample…' : 'Load Sample Data (payments-api)'}
+            {selectedDataset === 'random' ? <Shuffle size={16} /> : <Sparkles size={16} />}
+            {seeding
+              ? 'Loading Sample…'
+              : selectedDataset === 'random'
+                ? 'Load Random Sample'
+                : `Load Sample (${selectedDataset})`}
           </button>
         </div>
       </section>

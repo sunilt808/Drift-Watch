@@ -113,6 +113,7 @@ export default function UploadPanel({ project, onUploaded, onOpenMatrix = null }
   const [selectedFile, setSelectedFile] = useState(null);
   const [dragging, setDragging] = useState(false);
   const [enforceGate, setEnforceGate] = useState(Boolean(project.gatePolicy?.enforceOnUpload));
+  const [dedupeUpload, setDedupeUpload] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [blockedGate, setBlockedGate] = useState(null);
@@ -187,7 +188,8 @@ export default function UploadPanel({ project, onUploaded, onOpenMatrix = null }
           return;
         }
         res = await uploadSnapshotFile(project.id, environment, selectedFile, {
-          enforce: enforceGate
+          enforce: enforceGate,
+          dedupe: dedupeUpload
         });
         setSelectedFile(null);
         if (fileInputRef.current) fileInputRef.current.value = '';
@@ -204,13 +206,22 @@ export default function UploadPanel({ project, onUploaded, onOpenMatrix = null }
           environment,
           format,
           content,
-          enforce: enforceGate
+          enforce: enforceGate,
+          dedupe: dedupeUpload
         });
         setContent('');
       }
 
-      setFeedback(res.snapshot);
-      toast.success(`Saved ${res.snapshot.environment} v${res.snapshot.version} (${res.snapshot.summary.totalKeys} keys).`);
+      setFeedback({ ...res.snapshot, deduplicated: Boolean(res.deduplicated) });
+      if (res.deduplicated) {
+        toast.info(
+          `Snapshot unchanged — reused existing ${res.snapshot.environment} v${res.snapshot.version} digest.`
+        );
+      } else {
+        toast.success(
+          `Saved ${res.snapshot.environment} v${res.snapshot.version} (${res.snapshot.summary.totalKeys} keys).`
+        );
+      }
       await onUploaded(res.snapshot);
     } catch (err) {
       const loc =
@@ -381,7 +392,7 @@ export default function UploadPanel({ project, onUploaded, onOpenMatrix = null }
           </div>
         )}
 
-        <div style={{ marginTop: '0.75rem', marginBottom: '0.25rem' }}>
+        <div style={{ marginTop: '0.75rem', marginBottom: '0.25rem', display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
           <label className="row-inline" style={{ cursor: 'pointer', fontSize: '0.83rem' }}>
             <input
               type="checkbox"
@@ -389,6 +400,14 @@ export default function UploadPanel({ project, onUploaded, onOpenMatrix = null }
               onChange={(e) => setEnforceGate(e.target.checked)}
             />
             <span>Enforce Promotion Gate on Upload (block with <code>422 GATE_BLOCKED</code> if release checks fail)</span>
+          </label>
+          <label className="row-inline" style={{ cursor: 'pointer', fontSize: '0.83rem' }}>
+            <input
+              type="checkbox"
+              checked={dedupeUpload}
+              onChange={(e) => setDedupeUpload(e.target.checked)}
+            />
+            <span>Deduplicate identical snapshot content (reuse latest version when SHA-256 digest matches)</span>
           </label>
         </div>
 
@@ -418,7 +437,8 @@ export default function UploadPanel({ project, onUploaded, onOpenMatrix = null }
           <div className="alert alert-ok" style={{ marginTop: '0.75rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
               <span>
-                Saved <strong>{feedback.environment}</strong> <strong>v{feedback.version}</strong> ({feedback.format}) —{' '}
+                {feedback.deduplicated ? 'Matched existing unchanged snapshot ' : 'Saved '}
+                <strong>{feedback.environment}</strong> <strong>v{feedback.version}</strong> ({feedback.format}) —{' '}
                 {feedback.summary.totalKeys} keys ({feedback.summary.secretCount} masked secrets).
               </span>
               {onOpenMatrix && (

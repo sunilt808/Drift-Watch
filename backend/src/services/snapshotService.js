@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const Project = require('../models/Project');
 const Snapshot = require('../models/Snapshot');
 const AuditEvent = require('../models/AuditEvent');
@@ -9,11 +10,23 @@ const { maskSecret } = require('../security/mask');
 const { AppError } = require('../utils/errors');
 const { MAX_UPLOAD_BYTES, RULES_VERSION } = require('../utils/constants');
 
+function computeSnapshotDigest(entries) {
+  const canonical = [...entries]
+    .sort((a, b) => a.path.localeCompare(b.path))
+    .map((e) => ({
+      path: e.path,
+      type: e.type,
+      classification: e.classification,
+      token: e.classification === 'secret' ? e.fingerprint : e.value
+    }));
+  return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
+
 /**
  * Parse, flatten, classify, hash secrets, and store an immutable versioned snapshot.
  * Retries on duplicate version key errors so concurrent uploads produce sequential versions.
  *
- * @param {{ projectId: string, environment: string, format: string, rawContent: string, hashPepper: string }} params
+ * @param {{ projectId: string, environment: string, format: string, rawContent: string, hashPepper: string, actor?: string, dedupe?: boolean }} params
  */
 async function createSnapshot({
   projectId,
@@ -21,7 +34,8 @@ async function createSnapshot({
   format,
   rawContent,
   hashPepper,
-  actor = 'local-operator'
+  actor = 'local-operator',
+  dedupe = false
 }) {
   if (Buffer.byteLength(rawContent || '', 'utf8') > MAX_UPLOAD_BYTES) {
     throw new AppError(413, 'PAYLOAD_TOO_LARGE', 'Configuration content exceeds the 200 KB limit.');
@@ -87,6 +101,8 @@ async function createSnapshot({
     };
   });
 
+  const contentDigest = computeSnapshotDigest(entries);
+
   const summary = {
     totalKeys: entries.length,
     secretCount,
@@ -100,8 +116,13 @@ async function createSnapshot({
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     const latest = await Snapshot.findOne({ projectId: project._id, environment: envName })
       .sort({ version: -1 })
-      .select('version')
       .lean();
+
+    if (dedupe && latest && latest.contentDigest && latest.contentDigest === contentDigest) {
+      latest._deduplicated = true;
+      return latest;
+    }
+
     const nextVersion = (latest ? latest.version : 0) + 1;
 
     try {
@@ -112,7 +133,8 @@ async function createSnapshot({
         format: parsed.format,
         entries,
         warnings,
-        summary
+        summary,
+        contentDigest
       });
       await Project.updateOne({ _id: project._id }, { $set: { updatedAt: new Date() } });
       await AuditEvent.create({
@@ -130,6 +152,7 @@ async function createSnapshot({
           warningCount: warnings.length
         }
       });
+      snapshot._deduplicated = false;
       return snapshot;
     } catch (err) {
       if (err && err.code === 11000 && attempt < maxAttempts) {

@@ -40,6 +40,7 @@ const findingStateSchema = new mongoose.Schema(
     status: { type: String, enum: ['open', 'acknowledged', 'muted'], default: 'open' },
     owner: { type: String, default: '', trim: true },
     reason: { type: String, default: '', trim: true },
+    expiresAt: { type: Date, default: null },
     updatedAt: { type: Date, default: Date.now }
   },
   { _id: false }

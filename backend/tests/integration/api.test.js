@@ -6,6 +6,8 @@ const request = require('supertest');
 const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { createApp } = require('../../src/app');
+const { runMonitorCheck } = require('../../src/services/driftService');
+const { runDueMonitorsOnce } = require('../../src/services/monitorScheduler');
 const Project = require('../../src/models/Project');
 const Snapshot = require('../../src/models/Snapshot');
 const AuditEvent = require('../../src/models/AuditEvent');
@@ -485,6 +487,7 @@ describe('API integration & MongoDB persistence', () => {
       expect(receivedSig).toBe(`sha256=${monOk.body.signature}`);
       expect(receivedBody).toContain('driftwatch.high_drift_detected');
     } finally {
+      srv.closeAllConnections?.();
       await new Promise((resolve) => srv.close(resolve));
     }
 
@@ -505,6 +508,7 @@ describe('API integration & MongoDB persistence', () => {
       expect(monFail.body.webhookDelivery.ok).toBe(false);
       expect(monFail.body.webhookDelivery.statusCode).toBe(500);
     } finally {
+      failSrv.closeAllConnections?.();
       await new Promise((resolve) => failSrv.close(resolve));
     }
 
@@ -540,5 +544,196 @@ describe('API integration & MongoDB persistence', () => {
     expect(finalMetrics.status).toBe(200);
     expect(finalMetrics.body.ciHealMetrics.totalRuns).toBeGreaterThanOrEqual(1);
     expect(finalMetrics.body.ciHealMetrics.autoRerunFlake).toBeGreaterThanOrEqual(1);
+  });
+
+  test('supports multi-dataset demo catalog, ?dedupe=true, expiring mutes, Bearer token auth, retry backoff, and CI outcome tracking', async () => {
+    // 1. Multi-dataset demo catalog & viewer access on /datasets
+    const datasetsRes = await request(app)
+      .get('/api/demo/datasets')
+      .set('X-DriftWatch-Role', 'viewer');
+    expect(datasetsRes.status).toBe(200);
+    expect(datasetsRes.body.datasets.map((d) => d.key)).toEqual([
+      'payments-api',
+      'auth-gateway',
+      'ml-inference-worker'
+    ]);
+
+    const authSeed = await request(app).post('/api/demo/seed').send({ dataset: 'auth-gateway' });
+    expect(authSeed.status).toBe(201);
+    expect(authSeed.body.datasetKey).toBe('auth-gateway');
+    expect(authSeed.body.project.name).toBe('auth-gateway');
+
+    const mlSeed = await request(app).post('/api/demo/seed').send({ dataset: 'ml-inference-worker' });
+    expect(mlSeed.status).toBe(201);
+    expect(mlSeed.body.datasetKey).toBe('ml-inference-worker');
+
+    const randomSeed = await request(app)
+      .post('/api/demo/seed')
+      .send({ dataset: 'random', exclude: 'payments-api' });
+    expect(['auth-gateway', 'ml-inference-worker']).toContain(randomSeed.body.datasetKey);
+
+    // 2. Opt-in snapshot deduplication (?dedupe=true)
+    const projRes = await request(app)
+      .post('/api/projects')
+      .send({ name: 'dedupe-exp-service', environments: ['staging', 'prod'] });
+    const pid = projRes.body.project.id;
+
+    const up1 = await request(app)
+      .post(`/api/projects/${pid}/snapshots?dedupe=true`)
+      .send({ environment: 'staging', format: 'env', content: 'PORT=3000\nDEBUG=false\n' });
+    expect(up1.status).toBe(201);
+    expect(up1.body.deduplicated).toBe(false);
+    expect(up1.body.snapshot.version).toBe(1);
+
+    const upDup = await request(app)
+      .post(`/api/projects/${pid}/snapshots?dedupe=true`)
+      .send({ environment: 'staging', format: 'env', content: 'DEBUG=false\nPORT=3000\n' });
+    expect(upDup.status).toBe(200);
+    expect(upDup.body.deduplicated).toBe(true);
+    expect(upDup.body.snapshot.version).toBe(1);
+
+    await request(app)
+      .post(`/api/projects/${pid}/snapshots`)
+      .send({
+        environment: 'prod',
+        format: 'env',
+        content: 'PORT=3000\nDEBUG=true\nLIVE_CFG=sk_live_abcdefgh1234\n'
+      });
+
+    // 3. Expiring mutes automatically reopen when past expiresAt
+    await request(app)
+      .put(`/api/projects/${pid}/findings/state`)
+      .send({
+        key: 'DEBUG',
+        ruleId: 'DEBUG_IN_PROD',
+        status: 'muted',
+        owner: 'sunil',
+        reason: 'Expired window',
+        expiresAt: '2020-01-01T00:00:00.000Z'
+      });
+
+    const driftExpired = await request(app).get(`/api/projects/${pid}/drift`);
+    expect(driftExpired.status).toBe(200);
+    const dbgFinding = driftExpired.body.findings.find(
+      (f) => f.ruleId === 'DEBUG_IN_PROD' && f.key === 'DEBUG'
+    );
+    expect(dbgFinding.ackStatus).toBe('open');
+    expect(dbgFinding.expiredMute).toBe(true);
+
+    // Future mute stays muted
+    await request(app)
+      .put(`/api/projects/${pid}/findings/state`)
+      .send({
+        key: 'DEBUG',
+        ruleId: 'DEBUG_IN_PROD',
+        status: 'muted',
+        owner: 'sunil',
+        reason: 'Active mute',
+        expiresAt: '2035-01-01T00:00:00.000Z'
+      });
+    const driftActiveMute = await request(app).get(`/api/projects/${pid}/drift`);
+    const dbgMuted = driftActiveMute.body.findings.find(
+      (f) => f.ruleId === 'DEBUG_IN_PROD' && f.key === 'DEBUG'
+    );
+    expect(dbgMuted.ackStatus).toBe('muted');
+    expect(dbgMuted.expiredMute).toBe(false);
+
+    // 4. Optional Bearer token auth mode
+    const tokenApp = createApp({
+      ...TEST_CONFIG,
+      apiTokens: [
+        { token: 'dw-devops-token', role: 'devops', actor: 'ci-bot' },
+        { token: 'dw-viewer-token', role: 'viewer', actor: 'auditor' }
+      ]
+    });
+    const healthRes = await request(tokenApp).get('/api/health');
+    expect(healthRes.status).toBe(200);
+    expect(healthRes.body.authMode).toBe('token');
+
+    const unauthProj = await request(tokenApp).get('/api/projects');
+    expect(unauthProj.status).toBe(401);
+
+    const badToken = await request(tokenApp)
+      .get('/api/metrics')
+      .set('Authorization', 'Bearer wrong-token');
+    expect(badToken.status).toBe(401);
+
+    const viewerWrite = await request(tokenApp)
+      .post('/api/projects')
+      .set('Authorization', 'Bearer dw-viewer-token')
+      .send({ name: 'blocked-create', environments: ['a', 'b'] });
+    expect(viewerWrite.status).toBe(403);
+
+    const authedMetrics = await request(tokenApp)
+      .get('/api/metrics')
+      .set('Authorization', 'Bearer dw-devops-token');
+    expect(authedMetrics.status).toBe(200);
+    expect(authedMetrics.body.authMode).toBe('token');
+
+    // 5. Webhook retry backoff (503 on 1st try, 200 on 2nd) + Monitor Scheduler
+    let webhookHits = 0;
+    const flakySrv = http.createServer((_req, res) => {
+      webhookHits += 1;
+      if (webhookHits === 1) {
+        res.writeHead(503);
+        res.end('temporary outage');
+      } else {
+        res.writeHead(200);
+        res.end('ok');
+      }
+    });
+    await new Promise((resolve) => flakySrv.listen(0, '127.0.0.1', resolve));
+    const flakyPort = flakySrv.address().port;
+    try {
+      await request(app)
+        .put(`/api/projects/${pid}/monitor`)
+        .send({
+          enabled: true,
+          intervalMinutes: 15,
+          webhookUrl: `http://127.0.0.1:${flakyPort}/hook`
+        });
+
+      const retryRes = await runMonitorCheck({
+        projectId: pid,
+        hashPepper: TEST_CONFIG.hashPepper,
+        retryBaseMs: 2
+      });
+      expect(retryRes.webhookDelivery.attempted).toBe(true);
+      expect(retryRes.webhookDelivery.attempts).toBe(2);
+      expect(retryRes.webhookDelivery.ok).toBe(true);
+
+      // Fresh check -> scheduler skips it on same tick; backdate lastCheckedAt -> scheduler runs it
+      const skipTick = await runDueMonitorsOnce({ hashPepper: TEST_CONFIG.hashPepper });
+      expect(skipTick.skipped).toBeGreaterThanOrEqual(1);
+
+      await Project.updateOne(
+        { _id: pid },
+        { $set: { 'monitorConfig.lastCheckedAt': new Date(Date.now() - 20 * 60 * 1000) } }
+      );
+      const dueTick = await runDueMonitorsOnce({ hashPepper: TEST_CONFIG.hashPepper });
+      expect(dueTick.checked).toBeGreaterThanOrEqual(1);
+    } finally {
+      flakySrv.closeAllConnections?.();
+      await new Promise((resolve) => flakySrv.close(resolve));
+    }
+
+    // 6. CI Healer Outcome Feedback -> RCA Accuracy metrics
+    const healRes = await request(app)
+      .post(`/api/projects/${pid}/ci-heal`)
+      .send({ target: 'prod', baseline: 'staging', rawFailureLog: 'ETIMEDOUT network timeout' });
+    expect(healRes.status).toBe(200);
+    expect(healRes.body.auditEventId).toBeTruthy();
+
+    const outcomeRes = await request(app)
+      .patch(`/api/projects/${pid}/ci-heal/${healRes.body.auditEventId}/outcome`)
+      .send({ outcome: 'rerun_resolved', note: 'Auto rerun passed' });
+    expect(outcomeRes.status).toBe(200);
+    expect(outcomeRes.body.auditEvent.metadata.outcome).toBe('rerun_resolved');
+
+    const accMetrics = await request(app).get('/api/metrics');
+    expect(accMetrics.status).toBe(200);
+    expect(accMetrics.body.ciHealMetrics.outcomes.rerunResolvedCount).toBe(1);
+    expect(accMetrics.body.ciHealMetrics.rcaAccuracyRate).toBe(1);
+    expect(accMetrics.body.ciHealMetrics.falseFixRate).toBe(0);
   });
 });

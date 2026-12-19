@@ -70,6 +70,11 @@ const snapshotSchema = new mongoose.Schema(
       warningCount: { type: Number, default: 0 },
       rulesVersion: { type: String, default: '1.0.0' }
     },
+    contentDigest: {
+      type: String,
+      default: '',
+      index: true
+    },
     createdAt: {
       type: Date,
       default: Date.now

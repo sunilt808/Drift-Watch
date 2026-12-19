@@ -14,8 +14,16 @@ const ENV_PATTERNS = [
   /\bos\.getenv\s*\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]/g
 ];
 
+const DESTRUCTURE_RE = /\b(?:const|let|var)\s*\{([^}]+)\}\s*=\s*(?:process\.env|import\.meta\.env)\b/g;
+
+function stripBlockCommentsPreservingLines(sourceText) {
+  return sourceText.replace(/\/\*[\s\S]*?\*\//g, (match) => match.replace(/[^\n]/g, ' '));
+}
+
 /**
  * Extract referenced environment variable names and locations from source text.
+ * Handles direct property access, bracket notation, Python os.environ/getenv,
+ * multi-line block comment stripping, and JS/TS object destructuring.
  *
  * @param {string} sourceText
  * @param {string} filename
@@ -25,8 +33,18 @@ function extractEnvRefsFromSource(sourceText, filename = 'snippet.js') {
   if (typeof sourceText !== 'string' || !sourceText) {
     return [];
   }
+  const cleaned = stripBlockCommentsPreservingLines(sourceText);
   const refs = [];
-  const lines = sourceText.split(/\r?\n/);
+  const seen = new Set();
+  const pushRef = (key, line) => {
+    if (!key || OS_IGNORED_VARS.has(key)) return;
+    const sig = `${key}@${line}`;
+    if (seen.has(sig)) return;
+    seen.add(sig);
+    refs.push({ key, file: filename, line });
+  };
+
+  const lines = cleaned.split(/\r?\n/);
 
   for (let i = 0; i < lines.length; i += 1) {
     const lineText = lines[i];
@@ -38,14 +56,31 @@ function extractEnvRefsFromSource(sourceText, filename = 'snippet.js') {
       pattern.lastIndex = 0;
       let match;
       while ((match = pattern.exec(lineText)) !== null) {
-        const key = match[1];
-        if (!OS_IGNORED_VARS.has(key)) {
-          refs.push({ key, file: filename, line: i + 1 });
-        }
+        pushRef(match[1], i + 1);
       }
     }
   }
-  return refs;
+
+  // Extract single or multi-line destructuring: const { PORT, DB_HOST: host = 'localhost' } = process.env
+  DESTRUCTURE_RE.lastIndex = 0;
+  let dMatch;
+  while ((dMatch = DESTRUCTURE_RE.exec(cleaned)) !== null) {
+    const baseLine = cleaned.slice(0, dMatch.index).split(/\r?\n/).length;
+    const inner = dMatch[1];
+    const parts = inner.split(',');
+    for (const part of parts) {
+      const cleanPart = part.replace(/\/\/.*$/, '').trim();
+      if (!cleanPart || cleanPart.startsWith('...')) continue;
+      const keyMatch = /^([A-Za-z_][A-Za-z0-9_]*)(?:\s*[:=]|$)/.exec(cleanPart);
+      if (keyMatch) {
+        const innerOffset = inner.indexOf(cleanPart);
+        const lineOffset = innerOffset >= 0 ? inner.slice(0, innerOffset).split(/\r?\n/).length - 1 : 0;
+        pushRef(keyMatch[1], baseLine + lineOffset);
+      }
+    }
+  }
+
+  return refs.sort((a, b) => a.line - b.line || a.key.localeCompare(b.key));
 }
 
 /**

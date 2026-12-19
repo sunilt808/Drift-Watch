@@ -1,6 +1,14 @@
 import { useState, useMemo, useEffect, useCallback } from 'react';
 import { GitCompare, Activity, ChevronLeft, ChevronRight } from 'lucide-react';
-import { compareSnapshotVersions, listSnapshots, listAuditEvents } from '../api/client';
+import {
+  compareSnapshotVersions,
+  listSnapshots,
+  listAuditEvents,
+  recordCiHealOutcome
+} from '../api/client';
+import { useToast } from '../hooks/useToast';
+
+const EMPTY_ARRAY = [];
 
 function formatDiffCell(cell) {
   if (!cell || cell.status === 'missing') return '∅ missing';
@@ -13,9 +21,10 @@ function formatDiffCell(cell) {
 export default function HistoryTimeline({
   projectId,
   environments,
-  initialSnapshots = [],
-  initialAuditEvents = []
+  initialSnapshots = EMPTY_ARRAY,
+  initialAuditEvents = EMPTY_ARRAY
 }) {
+  const toast = useToast();
   const [envFilter, setEnvFilter] = useState('ALL');
   const [snapPage, setSnapPage] = useState(1);
   const [snapItems, setSnapItems] = useState(initialSnapshots);
@@ -89,16 +98,18 @@ export default function HistoryTimeline({
 
   useEffect(() => {
     if (comparableEnvs.length === 0) {
-      setCompareEnv('');
-      setDiffResult(null);
+      setCompareEnv((prev) => (prev === '' ? prev : ''));
+      setDiffResult((prev) => (prev === null ? prev : null));
       return;
     }
     const targetEnv = comparableEnvs.includes(compareEnv) ? compareEnv : comparableEnvs[0];
-    setCompareEnv(targetEnv);
+    setCompareEnv((prev) => (prev === targetEnv ? prev : targetEnv));
     const vers = versionsByEnv[targetEnv] || [];
     if (vers.length >= 2) {
-      setFromVer(String(vers[vers.length - 2]));
-      setToVer(String(vers[vers.length - 1]));
+      const nextFrom = String(vers[vers.length - 2]);
+      const nextTo = String(vers[vers.length - 1]);
+      setFromVer((prev) => (prev === nextFrom ? prev : nextFrom));
+      setToVer((prev) => (prev === nextTo ? prev : nextTo));
     }
   }, [comparableEnvs, compareEnv, versionsByEnv]);
 
@@ -374,6 +385,42 @@ export default function HistoryTimeline({
                       </span>
                     </div>
                     <div style={{ fontSize: '0.84rem', marginTop: '0.35rem' }}>{ev.summary}</div>
+                    {ev.eventType === 'CI_HEAL_ANALYZED' && (
+                      <div style={{ marginTop: '0.45rem', display: 'flex', gap: '0.35rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                        <span className="muted" style={{ fontSize: '0.73rem' }}>
+                          {ev.metadata?.outcome ? `Outcome: ${ev.metadata.outcome}` : 'Mark outcome:'}
+                        </span>
+                        {[
+                          { id: 'accurate', label: 'Accurate' },
+                          { id: 'pr_merged', label: 'PR Merged' },
+                          { id: 'rerun_resolved', label: 'Rerun Fixed' },
+                          { id: 'false_positive', label: 'False Positive' }
+                        ].map((opt) => {
+                          const active = ev.metadata?.outcome === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              className={`filter-pill ${active ? 'active' : ''}`}
+                              style={{ padding: '0.16rem 0.5rem', fontSize: '0.72rem' }}
+                              onClick={async () => {
+                                try {
+                                  const res = await recordCiHealOutcome(projectId, ev.id, { outcome: opt.id });
+                                  setAuditItems((prev) =>
+                                    prev.map((item) => (item.id === ev.id ? res.auditEvent : item))
+                                  );
+                                  toast.success(`Recorded CI Heal feedback: ${opt.label}.`);
+                                } catch (err) {
+                                  toast.error(err.message);
+                                }
+                              }}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                     {hasMeta && (
                       <div style={{ marginTop: '0.4rem' }}>
                         <button

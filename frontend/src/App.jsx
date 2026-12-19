@@ -238,8 +238,14 @@ export default function App() {
             {metrics?.ciHealMetrics && (
               <span className="chip">
                 AI Healer Runs: {metrics.ciHealMetrics.totalRuns}
+                {typeof metrics.ciHealMetrics.rcaAccuracyRate === 'number'
+                  ? ` · RCA ${(metrics.ciHealMetrics.rcaAccuracyRate * 100).toFixed(0)}%`
+                  : ''}
               </span>
             )}
+            <span className="chip">
+              Auth: {health.authMode === 'token' ? 'Bearer Token' : 'Local Demo'}
+            </span>
             <span className={`sev-badge ${isViewer ? 'sev-MEDIUM' : 'sev-INFO'}`}>
               {isViewer ? 'READ-ONLY DEMO' : `ROLE: ${role.toUpperCase()}`}
             </span>

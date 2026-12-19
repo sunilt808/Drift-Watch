@@ -16,10 +16,13 @@ const { evaluateFindings } = require('../src/engine/rules');
 const { evaluateContractRules, evaluateBannedRules } = require('../src/engine/contracts');
 const { evaluatePromotionGate } = require('../src/engine/gate');
 const { diagnoseAndHealWithGemini } = require('../src/services/ciHealService');
+const {
+  setNestedValue,
+  patchEnvPreservingComments,
+  patchYamlPreservingComments
+} = require('../src/engine/patchPreserve');
 
 const SEVERITY_RANK = { INFO: 0, LOW: 1, MEDIUM: 2, HIGH: 3 };
-const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
-const VALID_PATH_RE = /^[A-Za-z0-9_-]+(?:\[\d+\])*(?:\.[A-Za-z0-9_-]+(?:\[\d+\])*)*$/;
 
 const CLI_USAGE = [
   'Usage:',
@@ -136,57 +139,7 @@ function ingestLocalFile(filePath, ephemeralKey, ephemeralPepper) {
     };
   });
 
-  return { entries, warnings, rawData: parsed.data, format };
-}
-
-function parsePathSegments(keyPath) {
-  if (typeof keyPath !== 'string' || !VALID_PATH_RE.test(keyPath)) {
-    throw new Error(`Invalid key path syntax "${keyPath}".`);
-  }
-  const segments = [];
-  const tokenRe = /([^.[\]]+)|\[(\d+)\]/g;
-  let match;
-  while ((match = tokenRe.exec(keyPath)) !== null) {
-    if (match[1] !== undefined) {
-      if (FORBIDDEN_PATH_SEGMENTS.has(match[1])) {
-        throw new Error(`Unsafe path segment "${match[1]}" rejected.`);
-      }
-      segments.push(match[1]);
-    } else if (match[2] !== undefined) {
-      segments.push(Number(match[2]));
-    }
-  }
-  return segments;
-}
-
-function setNestedValue(rootObj, keyPath, value) {
-  const segments = parsePathSegments(keyPath);
-  let cursor = rootObj;
-  for (let i = 0; i < segments.length - 1; i += 1) {
-    const seg = segments[i];
-    const nextSeg = segments[i + 1];
-    if (typeof seg === 'number') {
-      if (!Array.isArray(cursor)) {
-        throw new Error(`Expected array before index [${seg}] in "${keyPath}".`);
-      }
-      if (cursor[seg] === null || cursor[seg] === undefined || typeof cursor[seg] !== 'object') {
-        cursor[seg] = typeof nextSeg === 'number' ? [] : {};
-      }
-      cursor = cursor[seg];
-    } else {
-      if (
-        !Object.prototype.hasOwnProperty.call(cursor, seg) ||
-        cursor[seg] === null ||
-        cursor[seg] === undefined ||
-        typeof cursor[seg] !== 'object'
-      ) {
-        cursor[seg] = typeof nextSeg === 'number' ? [] : {};
-      }
-      cursor = cursor[seg];
-    }
-  }
-  const leaf = segments[segments.length - 1];
-  cursor[leaf] = value;
+  return { entries, warnings, rawData: parsed.data, rawText: raw, format };
 }
 
 function applySafePatchesToTargetFile(
@@ -194,7 +147,8 @@ function applySafePatchesToTargetFile(
   rawData,
   format,
   proposedActions,
-  allowedKeysSet = null
+  allowedKeysSet = null,
+  rawText = ''
 ) {
   const skippedKeys = [];
   const safeActions = (proposedActions || []).filter(
@@ -209,7 +163,10 @@ function applySafePatchesToTargetFile(
   }
 
   const nextObj = structuredClone(rawData || {});
+  const envUpdates = {};
+  const yamlUpdates = [];
   let applied = 0;
+
   for (const act of safeActions) {
     if (allowedKeysSet && allowedKeysSet.size > 0 && !allowedKeysSet.has(act.key)) {
       skippedKeys.push({ key: act.key, reason: 'Excluded by patchable key allowlist.' });
@@ -221,12 +178,14 @@ function applySafePatchesToTargetFile(
         continue;
       }
       nextObj[act.key] = act.after;
+      envUpdates[act.key] = act.after;
       applied += 1;
       continue;
     }
 
     try {
       setNestedValue(nextObj, act.key, act.after);
+      yamlUpdates.push({ key: act.key, value: act.after });
       applied += 1;
     } catch (err) {
       skippedKeys.push({ key: act.key, reason: err.message });
@@ -241,11 +200,13 @@ function applySafePatchesToTargetFile(
   if (format === 'json') {
     serialized = `${JSON.stringify(nextObj, null, 2)}\n`;
   } else if (format === 'yaml') {
-    serialized = YAML.stringify(nextObj);
+    serialized = rawText ? patchYamlPreservingComments(rawText, yamlUpdates) : YAML.stringify(nextObj);
   } else {
-    serialized = `${Object.entries(nextObj)
-      .map(([k, v]) => `${k}=${v === null ? '' : String(v)}`)
-      .join('\n')}\n`;
+    serialized = rawText
+      ? patchEnvPreservingComments(rawText, envUpdates)
+      : `${Object.entries(nextObj)
+          .map(([k, v]) => `${k}=${v === null ? '' : String(v)}`)
+          .join('\n')}\n`;
   }
 
   fs.writeFileSync(targetPath, serialized, 'utf8');
@@ -550,7 +511,8 @@ async function runCliAsync(argv = process.argv, io = { out: console.log, err: co
             targetMeta.rawData,
             targetMeta.format,
             plan.proposedActions,
-            allowlistSet
+            allowlistSet,
+            targetMeta.rawText
           );
           if (appliedSummary.applied > 0) {
             modifiedFiles.push(appliedSummary.outputPath);

@@ -21,6 +21,41 @@ const SAMPLE_SCHEMA_JSON = JSON.stringify(
   2
 );
 
+const ORG_POLICY_TEMPLATES = {
+  'node-microservice': {
+    label: 'Node Microservice Baseline',
+    contractRules: [
+      { key: 'NODE_ENV', required: true, expectedType: 'string', allowedValues: ['development', 'staging', 'production'], environments: [] },
+      { key: 'PORT', required: true, expectedType: 'number', minNumber: 1, maxNumber: 65535, environments: [] },
+      { key: 'JWT_SECRET', required: true, minLength: 16, environments: ['prod'] }
+    ],
+    bannedRules: [
+      { key: 'DEBUG', valuePattern: '^true$', environments: ['prod'], reason: 'DEBUG=true forbidden in production' }
+    ]
+  },
+  'k8s-strict-prod': {
+    label: 'Kubernetes Strict Prod',
+    contractRules: [
+      { key: 'LOG_LEVEL', required: true, expectedType: 'string', allowedValues: ['info', 'warn', 'error'], environments: ['prod'] },
+      { key: 'API_BASE_URL', required: true, expectedType: 'string', pattern: '^https://', environments: ['prod'] },
+      { key: 'REPLICAS', required: true, expectedType: 'number', minNumber: 2, environments: ['prod'] }
+    ],
+    bannedRules: [
+      { key: '*', valuePattern: 'localhost|127\\.0\\.0\\.1', environments: ['prod'], reason: 'Loopback endpoints invalid in Kubernetes pod specs' }
+    ]
+  },
+  'python-ml-worker': {
+    label: 'Python ML Inference Worker',
+    contractRules: [
+      { key: 'WORKERS', required: true, expectedType: 'number', minNumber: 1, maxNumber: 64, environments: [] },
+      { key: 'MODEL_BUCKET_HOST', required: true, expectedType: 'string', pattern: '^https://', environments: ['prod'] }
+    ],
+    bannedRules: [
+      { key: 'LOG_LEVEL', valuePattern: '^debug$', environments: ['prod'], reason: 'Debug logging degrades GPU inference throughput' }
+    ]
+  }
+};
+
 export default function ContractsAliasesPanel({ project, onUpdated }) {
   const toast = useToast();
   const [aliases, setAliases] = useState(project.aliases || []);
@@ -48,6 +83,7 @@ export default function ContractsAliasesPanel({ project, onUpdated }) {
 
   const [importKind, setImportKind] = useState('schema');
   const [importText, setImportText] = useState(SAMPLE_SCHEMA_JSON);
+  const [selectedTemplate, setSelectedTemplate] = useState('node-microservice');
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -214,6 +250,30 @@ export default function ContractsAliasesPanel({ project, onUpdated }) {
     });
   }
 
+  async function applyOrgTemplate() {
+    const tpl = ORG_POLICY_TEMPLATES[selectedTemplate];
+    if (!tpl) return;
+    const ruleMap = new Map(rules.map((r) => [r.key, r]));
+    for (const r of tpl.contractRules) {
+      ruleMap.set(r.key, r);
+    }
+    const nextRules = [...ruleMap.values()];
+    const existingBans = new Set(bannedRules.map((b) => `${b.key}::${b.valuePattern}`));
+    const nextBanned = [...bannedRules];
+    for (const b of tpl.bannedRules) {
+      if (!existingBans.has(`${b.key}::${b.valuePattern}`)) {
+        nextBanned.push(b);
+      }
+    }
+    setRules(nextRules);
+    setBannedRules(nextBanned);
+    await persistPolicies({
+      nextRules,
+      nextBanned,
+      successText: `Applied "${tpl.label}" baseline template (${tpl.contractRules.length} schema rules, ${tpl.bannedRules.length} banned pattern(s)).`
+    });
+  }
+
   async function handleSaveAll() {
     await persistPolicies({
       successText: 'Contracts, banned rules, aliases, and ignored keys synced — Drift Matrix and Findings re-evaluated.'
@@ -247,7 +307,21 @@ export default function ContractsAliasesPanel({ project, onUpdated }) {
             Enforce checked-in schemas (<code>driftwatch.schema.json</code> / <code>.env.example</code>), banned values, and cross-format aliases
           </div>
         </div>
-        <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap', alignItems: 'center' }}>
+          <select
+            aria-label="Org policy baseline template"
+            className="select"
+            style={{ width: 'auto', minWidth: '205px', paddingBlock: '0.45rem' }}
+            value={selectedTemplate}
+            onChange={(e) => setSelectedTemplate(e.target.value)}
+          >
+            {Object.entries(ORG_POLICY_TEMPLATES).map(([id, tpl]) => (
+              <option key={id} value={id}>{tpl.label}</option>
+            ))}
+          </select>
+          <button type="button" className="btn" onClick={applyOrgTemplate} disabled={saving}>
+            Apply Org Template
+          </button>
           <button type="button" className="btn" onClick={applyHardeningPack}>
             <Sparkles size={15} /> Add Prod Hardening Pack
           </button>

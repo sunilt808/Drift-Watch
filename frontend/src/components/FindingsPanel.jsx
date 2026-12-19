@@ -12,6 +12,7 @@ export default function FindingsPanel({ projectId, findings, onSelectFinding, on
   const [ownerInput, setOwnerInput] = useState('');
   const [reasonInput, setReasonInput] = useState('');
   const [statusInput, setStatusInput] = useState('acknowledged');
+  const [muteDuration, setMuteDuration] = useState('7d');
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState('');
   const [copiedId, setCopiedId] = useState('');
@@ -33,15 +34,21 @@ export default function FindingsPanel({ projectId, findings, onSelectFinding, on
     try {
       setSaving(true);
       setActionError('');
+      let expiresAt = null;
+      if (statusInput === 'muted' && muteDuration !== 'never') {
+        const hours = muteDuration === '24h' ? 24 : muteDuration === '30d' ? 24 * 30 : 24 * 7;
+        expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
+      }
       await updateFindingState(projectId, {
         key: finding.key,
         ruleId: finding.ruleId,
         status: statusInput,
         owner: ownerInput.trim(),
-        reason: reasonInput.trim()
+        reason: reasonInput.trim(),
+        expiresAt
       });
       setEditingKey(null);
-      toast.success(`Marked ${finding.key} (${finding.ruleId}) as ${statusInput}.`);
+      toast.success(`Marked ${finding.key} (${finding.ruleId}) as ${statusInput}${expiresAt ? ` (${muteDuration})` : ''}.`);
       if (onStateUpdated) await onStateUpdated();
     } catch (err) {
       setActionError(err.message);
@@ -138,6 +145,14 @@ export default function FindingsPanel({ projectId, findings, onSelectFinding, on
                     {finding.ackStatus && finding.ackStatus !== 'open' && (
                       <span className="chip" style={{ borderColor: 'rgba(56, 189, 248, 0.5)', color: '#7dd3fc' }}>
                         {finding.ackStatus}{finding.owner ? ` · @${finding.owner}` : ''}
+                        {finding.expiresAt && finding.ackStatus === 'muted'
+                          ? ` · until ${new Date(finding.expiresAt).toLocaleDateString()}`
+                          : ''}
+                      </span>
+                    )}
+                    {finding.expiredMute && (
+                      <span className="sev-badge sev-MEDIUM" title="Previous mute window expired and reopened automatically">
+                        MUTE EXPIRED
                       </span>
                     )}
                   </div>
@@ -208,6 +223,19 @@ export default function FindingsPanel({ projectId, findings, onSelectFinding, on
                       <option value="acknowledged">acknowledged</option>
                       <option value="muted">muted</option>
                     </select>
+                    {statusInput === 'muted' && (
+                      <select
+                        aria-label="Mute expiry duration"
+                        className="select"
+                        value={muteDuration}
+                        onChange={(e) => setMuteDuration(e.target.value)}
+                      >
+                        <option value="24h">Expires in 24 Hours</option>
+                        <option value="7d">Expires in 7 Days</option>
+                        <option value="30d">Expires in 30 Days</option>
+                        <option value="never">Permanent Mute</option>
+                      </select>
+                    )}
                     <input
                       className="input"
                       placeholder="Owner (e.g. sunil)"

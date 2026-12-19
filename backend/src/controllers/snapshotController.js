@@ -38,14 +38,19 @@ function createSnapshotController(hashPepper) {
         rawContent = body.content;
       }
 
+      const dedupeQuery = String(req.query.dedupe || req.body?.dedupe || '').toLowerCase() === 'true';
+
       const snapshot = await snapshotService.createSnapshot({
         projectId,
         environment,
         format,
         rawContent,
         hashPepper,
-        actor: req.actorName
+        actor: req.actorName,
+        dedupe: dedupeQuery
       });
+      const deduplicated = Boolean(snapshot._deduplicated);
+      const httpStatus = deduplicated ? 200 : 201;
 
       const enforceQuery = String(req.query.enforce || '').toLowerCase() === 'true';
       const { project, latestSnapshots } = await projectService.getProjectById(projectId);
@@ -68,14 +73,16 @@ function createSnapshotController(hashPepper) {
               422,
               'GATE_BLOCKED',
               `Snapshot saved as v${snapshot.version}, but promotion gate against "${baselineCandidate}" is BLOCKED.`,
-              { snapshot: serializeSnapshotSummary(snapshot), gate }
+              { snapshot: serializeSnapshotSummary(snapshot), gate, deduplicated }
             );
           }
-          return res.status(201).json({ snapshot: serializeSnapshotSummary(snapshot), gate });
+          return res
+            .status(httpStatus)
+            .json({ snapshot: serializeSnapshotSummary(snapshot), gate, deduplicated });
         }
       }
 
-      res.status(201).json({ snapshot: serializeSnapshotSummary(snapshot) });
+      res.status(httpStatus).json({ snapshot: serializeSnapshotSummary(snapshot), deduplicated });
     } catch (err) {
       if (req.file) {
         req.file.buffer = null;

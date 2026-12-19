@@ -51,6 +51,12 @@ function createProjectRouter({ hashPepper, nodeEnv, geminiApiKey = '', geminiMod
   router.get('/:id/fix', computeRateLimiter, getFixPatch);
   router.post('/:id/gate', requireWriteAccess, computeRateLimiter, runGate);
   router.post('/:id/ci-heal', requireWriteAccess, computeRateLimiter, ciHealController.healGateFailure);
+  router.patch(
+    '/:id/ci-heal/:eventId/outcome',
+    requireWriteAccess,
+    computeRateLimiter,
+    ciHealController.recordOutcome
+  );
   router.post('/:id/simulate', computeRateLimiter, simulateFix);
   router.post('/:id/code-scan', computeRateLimiter, codeScan);
   router.post('/:id/monitor/run', requireWriteAccess, computeRateLimiter, monitorController.runMonitor);

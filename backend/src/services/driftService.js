@@ -61,16 +61,24 @@ function normalizeWithAliases(latestMap, environments, aliases, ignoredKeys = []
 }
 
 function attachFindingStates(findings, findingStates = []) {
+  const nowMs = Date.now();
   const stateMap = new Map(
     (findingStates || []).map((s) => [`${s.ruleId}::${s.key}`, s])
   );
   return findings.map((f) => {
     const state = stateMap.get(`${f.ruleId}::${f.key}`);
+    const expiresAtIso = state?.expiresAt ? new Date(state.expiresAt).toISOString() : null;
+    const isExpiredMute =
+      state?.status === 'muted' &&
+      Boolean(state?.expiresAt) &&
+      new Date(state.expiresAt).getTime() <= nowMs;
     return {
       ...f,
-      ackStatus: state?.status || 'open',
+      ackStatus: isExpiredMute ? 'open' : state?.status || 'open',
       owner: state?.owner || '',
-      ackReason: state?.reason || ''
+      ackReason: state?.reason || '',
+      expiresAt: expiresAtIso,
+      expiredMute: Boolean(isExpiredMute)
     };
   });
 }
@@ -332,7 +340,7 @@ async function runCodeCoverageScan({ projectId, mode, dir, snippets }) {
   return analyzeCodeCoverage(snippets, entriesByEnv, activeEnvs);
 }
 
-async function runMonitorCheck({ projectId, hashPepper, actor = 'monitor-cron' }) {
+async function runMonitorCheck({ projectId, hashPepper, actor = 'monitor-cron', retryBaseMs }) {
   const project = await Project.findById(projectId).select('+hashKey');
   if (!project) {
     throw new AppError(404, 'NOT_FOUND', 'Project not found.');
@@ -360,25 +368,46 @@ async function runMonitorCheck({ projectId, hashPepper, actor = 'monitor-cron' }
     .update(payloadString)
     .digest('hex');
 
-  const webhookDelivery = { attempted: false, ok: null, statusCode: null };
+  const webhookDelivery = { attempted: false, ok: null, statusCode: null, attempts: 0 };
   const webhookUrl = project.monitorConfig?.webhookUrl;
   if (alerted && webhookUrl) {
     webhookDelivery.attempted = true;
-    try {
-      const resp = await fetch(webhookUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-DriftWatch-Signature': `sha256=${signature}`,
-          'X-DriftWatch-Event': alertPayload.event
-        },
-        body: payloadString,
-        signal: AbortSignal.timeout(3000)
-      });
-      webhookDelivery.ok = resp.ok;
-      webhookDelivery.statusCode = resp.status;
-    } catch {
-      webhookDelivery.ok = false;
+    const baseDelay =
+      typeof retryBaseMs === 'number'
+        ? retryBaseMs
+        : process.env.NODE_ENV === 'test'
+          ? 5
+          : 250;
+    const maxAttempts = 3;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      webhookDelivery.attempts = attempt;
+      try {
+        const resp = await fetch(webhookUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-DriftWatch-Signature': `sha256=${signature}`,
+            'X-DriftWatch-Event': alertPayload.event,
+            'X-DriftWatch-Attempt': String(attempt)
+          },
+          body: payloadString,
+          signal: AbortSignal.timeout(3000)
+        });
+        webhookDelivery.ok = resp.ok;
+        webhookDelivery.statusCode = resp.status;
+        if (resp.ok || resp.status < 500) {
+          break;
+        }
+      } catch {
+        webhookDelivery.ok = false;
+      }
+
+      if (attempt < maxAttempts && baseDelay > 0) {
+        const jitter = 0.8 + Math.random() * 0.4;
+        const delayMs = Math.round(baseDelay * 2 ** (attempt - 1) * jitter);
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
     }
   }
 
@@ -401,7 +430,8 @@ async function runMonitorCheck({ projectId, hashPepper, actor = 'monitor-cron' }
     metadata: {
       highCount: highFindings.length,
       webhookAttempted: webhookDelivery.attempted,
-      webhookOk: webhookDelivery.ok
+      webhookOk: webhookDelivery.ok,
+      webhookAttempts: webhookDelivery.attempts
     }
   });
 
@@ -610,7 +640,7 @@ async function runCiHealDiagnosis({
     geminiModel
   });
 
-  await AuditEvent.create({
+  const auditEvent = await AuditEvent.create({
     projectId: project._id,
     eventType: 'CI_HEAL_ANALYZED',
     status:
@@ -635,7 +665,32 @@ async function runCiHealDiagnosis({
     }
   });
 
-  return plan;
+  return {
+    ...plan,
+    auditEventId: String(auditEvent._id)
+  };
+}
+
+async function recordCiHealOutcome({ projectId, eventId, outcome, note = '', actor = 'local-engineer' }) {
+  const event = await AuditEvent.findOne({
+    _id: eventId,
+    projectId,
+    eventType: 'CI_HEAL_ANALYZED'
+  });
+  if (!event) {
+    throw new AppError(404, 'AUDIT_EVENT_NOT_FOUND', 'CI Heal audit event not found for this project.');
+  }
+
+  event.metadata = {
+    ...(event.metadata || {}),
+    outcome,
+    outcomeNote: note,
+    outcomeActor: actor,
+    outcomeAt: new Date().toISOString()
+  };
+  event.markModified('metadata');
+  await event.save();
+  return event;
 }
 
 module.exports = {
@@ -648,5 +703,6 @@ module.exports = {
   runMonitorCheck,
   compareLiveRuntime,
   runCiHealDiagnosis,
+  recordCiHealOutcome,
   buildAuditReportMarkdown
 };

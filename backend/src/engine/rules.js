@@ -352,6 +352,52 @@ const FINDING_RULES = [
       }
       return findings;
     }
+  },
+  {
+    id: 'UNRESOLVED_VAR_REF',
+    severity: 'MEDIUM',
+    evaluate({ entriesByEnv, environments }) {
+      const IGNORED_REFS = new Set([
+        'PATH',
+        'HOME',
+        'USER',
+        'PWD',
+        'SHELL',
+        'TERM',
+        'LANG',
+        'TZ',
+        'CI',
+        'GITHUB_SHA',
+        'GITHUB_REF',
+        'GITHUB_RUN_ID'
+      ]);
+      const findings = [];
+      const refRe = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+
+      for (const env of environments) {
+        const entries = entriesByEnv[env] || [];
+        const definedKeys = new Set(entries.map((e) => e.path));
+        for (const entry of entries) {
+          if (entry.classification === 'secret' || typeof entry.value !== 'string') continue;
+          refRe.lastIndex = 0;
+          let m;
+          const seenRefs = new Set();
+          while ((m = refRe.exec(entry.value)) !== null) {
+            const refKey = m[1];
+            if (IGNORED_REFS.has(refKey) || definedKeys.has(refKey) || seenRefs.has(refKey)) continue;
+            seenRefs.add(refKey);
+            findings.push({
+              ruleId: 'UNRESOLVED_VAR_REF',
+              severity: 'MEDIUM',
+              key: entry.path,
+              environments: [env],
+              message: `Interpolation "\${${refKey}}" in "${entry.path}" (${env}) is undefined in "${env}".`
+            });
+          }
+        }
+      }
+      return findings;
+    }
   }
 ];
 

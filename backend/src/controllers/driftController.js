@@ -8,13 +8,15 @@ const {
   simulateFixSchema,
   codeScanSchema,
   liveCompareSchema,
-  ciHealSchema
+  ciHealSchema,
+  ciHealOutcomeSchema
 } = require('../validators/schemas');
 const {
   serializeDriftResponse,
   serializeFixResponse,
   serializeProject,
-  serializeVersionCompareResponse
+  serializeVersionCompareResponse,
+  serializeAuditEvent
 } = require('../serializers');
 
 async function getProjectDrift(req, res, next) {
@@ -175,17 +177,51 @@ function createCiHealController({ geminiApiKey, geminiModel }) {
     }
   }
 
-  return { healGateFailure };
+  async function recordOutcome(req, res, next) {
+    try {
+      const projectId = objectIdSchema.parse(req.params.id);
+      const eventId = objectIdSchema.parse(req.params.eventId);
+      const body = ciHealOutcomeSchema.parse(req.body);
+      const event = await driftService.recordCiHealOutcome({
+        projectId,
+        eventId,
+        outcome: body.outcome,
+        note: body.note,
+        actor: req.actorName
+      });
+      res.json({ auditEvent: serializeAuditEvent(event) });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  return { healGateFailure, recordOutcome };
 }
 
 function createDemoController(hashPepper) {
-  async function seedDemo(_req, res, next) {
+  async function listDatasets(_req, res, next) {
     try {
-      const result = await demoService.seedDemoProject(hashPepper);
+      res.json({ datasets: demoService.listDemoDatasets() });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async function seedDemo(req, res, next) {
+    try {
+      const dataset = String(req.body?.dataset || req.query?.dataset || 'payments-api').trim();
+      const exclude = String(req.body?.exclude || req.query?.exclude || '').trim();
+      const result = await demoService.seedDemoProject(hashPepper, {
+        dataset,
+        exclude,
+        actor: req.actorName
+      });
       const status = result.created ? 201 : 200;
       res.status(status).json({
         seeded: true,
         created: result.created,
+        datasetKey: result.datasetKey,
+        availableDatasets: result.availableDatasets,
         project: serializeProject(result.project, result.latestSnapshots)
       });
     } catch (err) {
@@ -193,7 +229,7 @@ function createDemoController(hashPepper) {
     }
   }
 
-  return { seedDemo };
+  return { seedDemo, listDatasets };
 }
 
 module.exports = {

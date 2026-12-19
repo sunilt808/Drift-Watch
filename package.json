@@ -12,6 +12,8 @@
     "dev": "concurrently -n API,UI -c cyan,green \"npm --prefix backend run dev\" \"npm --prefix frontend run dev\"",
     "build": "npm --prefix frontend run build",
     "test": "npm --prefix backend test",
+    "test:frontend": "npm --prefix frontend test",
+    "test:all": "npm --prefix backend test && npm --prefix frontend test",
     "test:coverage": "npm --prefix backend run test:coverage",
     "lint": "npm --prefix backend run lint && npm --prefix frontend run lint",
     "seed": "npm --prefix backend run seed",

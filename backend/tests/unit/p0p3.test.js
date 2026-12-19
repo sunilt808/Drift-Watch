@@ -11,6 +11,12 @@ const { applyKeyAliases, evaluateBannedRules, evaluateContractRules } = require(
 const { buildDriftMatrix } = require('../../src/engine/diff');
 const { computeAllPairScores } = require('../../src/engine/score');
 const { evaluatePromotionGate } = require('../../src/engine/gate');
+const { evaluateFindings } = require('../../src/engine/rules');
+const {
+  patchEnvPreservingComments,
+  patchYamlPreservingComments
+} = require('../../src/engine/patchPreserve');
+const { loadConfig } = require('../../src/config/env');
 
 const sampleDir = path.join(__dirname, '../../../sample-data');
 
@@ -481,5 +487,131 @@ data:
     expect(wfText.match(/bin\/driftwatch\.js heal\b/g).length).toBeGreaterThanOrEqual(2);
     expect(wfText).toContain('--from-plan');
     expect(JSON.stringify(parsed.jobs.execute_decision)).not.toContain('GEMINI_API_KEY');
+  });
+
+  test('codeScan strips /* */ block comments and extracts ES destructured env reads', () => {
+    const coverage = analyzeCodeCoverage(
+      [
+        {
+          filename: 'worker.js',
+          content: [
+            '/*',
+            ' * Example usage inside block comment: process.env.BLOCK_COMMENT_ONLY',
+            ' */',
+            'const { PORT, DB_HOST: host = "localhost", MISSING_QUEUE_URL } = process.env;',
+            'const mode = process.env.APP_MODE;'
+          ].join('\n')
+        }
+      ],
+      { prod: [{ path: 'PORT', value: '3000' }, { path: 'DB_HOST', value: 'pg.prod' }] },
+      ['prod']
+    );
+
+    expect(coverage.referencedKeysCount).toBe(4);
+    expect(coverage.coverage.some((r) => r.key === 'BLOCK_COMMENT_ONLY')).toBe(false);
+    expect(coverage.findings.some((f) => f.key === 'MISSING_QUEUE_URL')).toBe(true);
+    expect(coverage.findings.some((f) => f.key === 'APP_MODE')).toBe(true);
+    expect(coverage.findings.some((f) => f.key === 'PORT')).toBe(false);
+  });
+
+  test('UNRESOLVED_VAR_REF flags undefined ${VAR} references inside values', () => {
+    const entriesByEnv = {
+      dev: [
+        { path: 'PORT', value: '3000', type: 'number', classification: 'plain' },
+        { path: 'LOCAL_OK', value: 'http://localhost:${PORT}', type: 'string', classification: 'plain' }
+      ],
+      prod: [
+        { path: 'PORT', value: '3000', type: 'number', classification: 'plain' },
+        { path: 'GATEWAY_URL', value: 'https://${MISSING_HOST}:${PORT}/api', type: 'string', classification: 'plain' }
+      ]
+    };
+    const res = evaluateFindings({ rows: [], entriesByEnv, environments: ['dev', 'prod'] });
+    const unresolved = res.findings.filter((f) => f.ruleId === 'UNRESOLVED_VAR_REF');
+    expect(unresolved).toHaveLength(1);
+    expect(unresolved[0].key).toBe('GATEWAY_URL');
+    expect(unresolved[0].severity).toBe('MEDIUM');
+  });
+
+  test('patchEnvPreservingComments and patchYamlPreservingComments preserve comments and quotes', async () => {
+    const rawEnv = [
+      '# Database configuration',
+      'export PORT=3000',
+      'APP_NAME="Drift Watch"',
+      '',
+      '# Keep trailing comment'
+    ].join('\n');
+    const patchedEnv = patchEnvPreservingComments(rawEnv, {
+      PORT: 8080,
+      NEW_FLAG: 'enabled'
+    });
+    expect(patchedEnv).toContain('# Database configuration');
+    expect(patchedEnv).toContain('export PORT=8080');
+    expect(patchedEnv).toContain('APP_NAME="Drift Watch"');
+    expect(patchedEnv).toContain('NEW_FLAG=enabled');
+    expect(patchedEnv).toContain('# Keep trailing comment');
+
+    const rawYaml = '# Service YAML\nserver:\n  port: 3000 # keep comment\n  workers: 1\n';
+    const patchedYaml = patchYamlPreservingComments(rawYaml, [{ key: 'server.workers', value: 4 }]);
+    expect(patchedYaml).toContain('# Service YAML');
+    expect(patchedYaml).toContain('port: 3000 # keep comment');
+    expect(patchedYaml).toContain('workers: 4');
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dw-preserve-cli-'));
+    try {
+      const basePath = path.join(tmpDir, 'staging.env');
+      const prodPath = path.join(tmpDir, 'prod.env');
+      fs.writeFileSync(basePath, 'PORT=3000\nNEW_CONFIG=safe_val\n', 'utf8');
+      fs.writeFileSync(prodPath, '# Header stays\nPORT=3000\n', 'utf8');
+      const out = [];
+      const code = await runCliAsync(
+        [
+          'node',
+          'driftwatch',
+          'heal',
+          '--base',
+          basePath,
+          '--target',
+          prodPath,
+          '--phase',
+          'pr_only',
+          '--apply',
+          '--format',
+          'json'
+        ],
+        { out: (m) => out.push(m), err: () => {} }
+      );
+      expect(code).toBe(0);
+      const afterText = fs.readFileSync(prodPath, 'utf8');
+      expect(afterText).toContain('# Header stays');
+      expect(afterText).toContain('NEW_CONFIG=safe_val');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('loadConfig parses optional DRIFTWATCH_API_TOKENS tuple and JSON formats', () => {
+    const base = {
+      MONGO_URI: 'mongodb://127.0.0.1:27017/dw',
+      HASH_PEPPER: 'abcdefghijklmnopqrstuvwxyz123456'
+    };
+    const localCfg = loadConfig(base);
+    expect(localCfg.authMode).toBe('local-demo');
+    expect(localCfg.apiTokens).toEqual([]);
+
+    const tupleCfg = loadConfig({
+      ...base,
+      DRIFTWATCH_API_TOKENS: 'tokA:devops:alice,tokB:viewer:bob'
+    });
+    expect(tupleCfg.authMode).toBe('token');
+    expect(tupleCfg.apiTokens).toEqual([
+      { token: 'tokA', role: 'devops', actor: 'alice' },
+      { token: 'tokB', role: 'viewer', actor: 'bob' }
+    ]);
+
+    const jsonCfg = loadConfig({
+      ...base,
+      DRIFTWATCH_API_TOKENS: JSON.stringify([{ token: 'tokJ', role: 'developer', actor: 'ci' }])
+    });
+    expect(jsonCfg.apiTokens).toEqual([{ token: 'tokJ', role: 'developer', actor: 'ci' }]);
   });
 });

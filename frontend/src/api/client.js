@@ -82,13 +82,14 @@ export function uploadSnapshotFile(
   projectId,
   environment,
   file,
-  { enforce = false, baseline = '' } = {}
+  { enforce = false, dedupe = false, baseline = '' } = {}
 ) {
   const form = new FormData();
   form.append('environment', environment);
   form.append('file', file);
   const qs = new URLSearchParams();
   if (enforce) qs.set('enforce', 'true');
+  if (dedupe) qs.set('dedupe', 'true');
   if (baseline) qs.set('baseline', baseline);
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   return request(`/api/projects/${projectId}/snapshots${suffix}`, {
@@ -99,10 +100,11 @@ export function uploadSnapshotFile(
 
 export function pasteSnapshotText(
   projectId,
-  { environment, format, content, enforce = false, baseline = '' }
+  { environment, format, content, enforce = false, dedupe = false, baseline = '' }
 ) {
   const qs = new URLSearchParams();
   if (enforce) qs.set('enforce', 'true');
+  if (dedupe) qs.set('dedupe', 'true');
   if (baseline) qs.set('baseline', baseline);
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   return request(`/api/projects/${projectId}/snapshots${suffix}`, {
@@ -184,6 +186,14 @@ export function runCiHeal(projectId, payload) {
   });
 }
 
+export function recordCiHealOutcome(projectId, eventId, payload) {
+  return request(`/api/projects/${projectId}/ci-heal/${eventId}/outcome`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
 export function simulateRemediation(projectId, payload) {
   return request(`/api/projects/${projectId}/simulate`, {
     method: 'POST',
@@ -229,8 +239,16 @@ export function listAuditEvents(projectId, opts = {}) {
   return request(`/api/projects/${projectId}/audit-events${suffix}`);
 }
 
-export function seedDemoProject() {
-  return request('/api/demo/seed', { method: 'POST' });
+export function listDemoDatasets() {
+  return request('/api/demo/datasets');
+}
+
+export function seedDemoProject(options = {}) {
+  return request('/api/demo/seed', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(options || {})
+  });
 }
 
 /**

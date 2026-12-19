@@ -142,15 +142,33 @@ async function importContractRules({ projectId, kind, content, actor = 'local-op
   return { project, latestSnapshots };
 }
 
-async function updateFindingState({ projectId, key, ruleId, status, owner = '', reason = '', actor = 'local-operator' }) {
+async function updateFindingState({
+  projectId,
+  key,
+  ruleId,
+  status,
+  owner = '',
+  reason = '',
+  expiresAt = null,
+  actor = 'local-operator'
+}) {
   const project = await Project.findById(projectId);
   if (!project) {
     throw new AppError(404, 'NOT_FOUND', 'Project not found.');
   }
 
+  const normalizedExpiresAt = status === 'muted' && expiresAt ? new Date(expiresAt) : null;
   const states = [...(project.findingStates || [])];
   const idx = states.findIndex((s) => s.key === key && s.ruleId === ruleId);
-  const nextItem = { key, ruleId, status, owner, reason, updatedAt: new Date() };
+  const nextItem = {
+    key,
+    ruleId,
+    status,
+    owner,
+    reason,
+    expiresAt: normalizedExpiresAt,
+    updatedAt: new Date()
+  };
   if (idx >= 0) {
     states[idx] = nextItem;
   } else {
@@ -164,8 +182,14 @@ async function updateFindingState({ projectId, key, ruleId, status, owner = '', 
     eventType: 'FINDING_UPDATED',
     status: 'ok',
     actor,
-    summary: `Marked finding ${ruleId} (${key}) as "${status}"${owner ? ` (owner: ${owner})` : ''}.`,
-    metadata: { key, ruleId, status, owner }
+    summary: `Marked finding ${ruleId} (${key}) as "${status}"${owner ? ` (owner: ${owner})` : ''}${normalizedExpiresAt ? ` until ${normalizedExpiresAt.toISOString()}` : ''}.`,
+    metadata: {
+      key,
+      ruleId,
+      status,
+      owner,
+      expiresAt: normalizedExpiresAt ? normalizedExpiresAt.toISOString() : null
+    }
   });
 
   const latestSnapshots = await getLatestSnapshotMetaMap(project._id, project.environments);

@@ -128,7 +128,8 @@ const updateFindingStateSchema = z.object({
   ruleId: z.string().trim().min(1).max(80),
   status: z.enum(['open', 'acknowledged', 'muted']),
   owner: z.string().trim().max(80).optional().default(''),
-  reason: z.string().trim().max(240).optional().default('')
+  reason: z.string().trim().max(240).optional().default(''),
+  expiresAt: z.string().datetime().nullable().optional().default(null)
 });
 
 const importContractSchema = z.object({
@@ -194,6 +195,11 @@ const ciHealSchema = z.object({
   rawFailureLog: z.string().max(12000).optional().default('')
 });
 
+const ciHealOutcomeSchema = z.object({
+  outcome: z.enum(['accurate', 'false_positive', 'pr_merged', 'rerun_resolved']),
+  note: z.string().trim().max(200).optional().default('')
+});
+
 module.exports = {
   objectIdSchema,
   createProjectSchema,
@@ -210,5 +216,6 @@ module.exports = {
   liveCompareSchema,
   runGateSchema,
   simulateFixSchema,
-  ciHealSchema
+  ciHealSchema,
+  ciHealOutcomeSchema
 };

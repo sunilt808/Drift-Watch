@@ -50,7 +50,7 @@ function serializeProject(project, latestSnapshots = {}) {
         pickAllowedFields(b, ['key', 'valuePattern', 'environments', 'reason'])
       ),
       findingStates: (plain.findingStates || []).map((s) =>
-        pickAllowedFields(s, ['key', 'ruleId', 'status', 'owner', 'reason', 'updatedAt'])
+        pickAllowedFields(s, ['key', 'ruleId', 'status', 'owner', 'reason', 'expiresAt', 'updatedAt'])
       ),
       gatePolicy: pickAllowedFields(plain.gatePolicy || {}, [
         'minSyncScore',
@@ -167,7 +167,9 @@ function serializeDriftResponse(drift) {
       'message',
       'ackStatus',
       'owner',
-      'ackReason'
+      'ackReason',
+      'expiresAt',
+      'expiredMute'
     ])
   );
 
