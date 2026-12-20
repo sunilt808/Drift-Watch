@@ -18,6 +18,7 @@ const { analyzeCodeCoverage, scanCodeDirectory } = require('../engine/codeScan')
 const { diagnoseAndHealWithGemini } = require('./ciHealService');
 const { computeFingerprint, compareFingerprints } = require('../security/hmac');
 const { classifyEntry } = require('../security/classify');
+const { isSafeWebhookUrl } = require('../validators/schemas');
 const { AppError } = require('../utils/errors');
 
 const WORKSPACE_ROOT = path.resolve(__dirname, '../../..');
@@ -353,7 +354,7 @@ async function runMonitorCheck({ projectId, hashPepper, actor = 'monitor-cron', 
 
   const webhookDelivery = { attempted: false, ok: null, statusCode: null, attempts: 0 };
   const webhookUrl = project.monitorConfig?.webhookUrl;
-  if (alerted && webhookUrl) {
+  if (alerted && webhookUrl && isSafeWebhookUrl(webhookUrl, process.env.NODE_ENV)) {
     webhookDelivery.attempted = true;
     const baseDelay =
       typeof retryBaseMs === 'number'
@@ -368,6 +369,7 @@ async function runMonitorCheck({ projectId, hashPepper, actor = 'monitor-cron', 
       try {
         const resp = await fetch(webhookUrl, {
           method: 'POST',
+          redirect: 'error',
           headers: {
             'Content-Type': 'application/json',
             'X-DriftWatch-Signature': `sha256=${signature}`,

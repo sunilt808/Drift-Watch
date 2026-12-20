@@ -11,6 +11,7 @@ const envSchema = z.object({
     .string()
     .min(32, 'HASH_PEPPER must be at least 32 characters long for HMAC secret isolation'),
   CORS_ORIGIN: z.string().default('http://127.0.0.1:5173,http://localhost:5173'),
+  TRUST_PROXY: z.coerce.number().int().min(0).max(5).optional(),
   GEMINI_API_KEY: z.string().trim().optional().default(''),
   GEMINI_MODEL: z.string().trim().min(1).default('gemini-2.5-flash'),
   DRIFTWATCH_API_TOKENS: z.string().trim().optional().default(''),
@@ -124,6 +125,13 @@ function loadConfig(rawEnv = process.env) {
     );
   }
 
+  const trustProxy =
+    parsed.data.TRUST_PROXY !== undefined
+      ? parsed.data.TRUST_PROXY
+      : parsed.data.NODE_ENV === 'production'
+        ? 1
+        : 0;
+
   return {
     nodeEnv: parsed.data.NODE_ENV,
     host: parsed.data.HOST,
@@ -133,6 +141,7 @@ function loadConfig(rawEnv = process.env) {
     corsOrigins: parsed.data.CORS_ORIGIN.split(',')
       .map((s) => s.trim())
       .filter(Boolean),
+    trustProxy,
     geminiApiKey: parsed.data.GEMINI_API_KEY || '',
     geminiModel: parsed.data.GEMINI_MODEL,
     apiTokens,

@@ -10,6 +10,30 @@ export class ApiError extends Error {
 
 let activeRole = 'devops';
 let activeActor = import.meta.env?.VITE_DEFAULT_ACTOR || 'local-operator';
+const TOKEN_STORAGE_KEY = 'driftwatch_api_token_session';
+
+export function getApiToken() {
+  try {
+    return window.sessionStorage.getItem(TOKEN_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setApiToken(token) {
+  const clean = String(token || '').trim();
+  try {
+    if (clean) window.sessionStorage.setItem(TOKEN_STORAGE_KEY, clean);
+    else window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // Ignore storage access restrictions
+  }
+  return clean;
+}
+
+export function clearApiToken() {
+  return setApiToken('');
+}
 
 export function setActorContext({ role, actor }) {
   if (role) activeRole = role;
@@ -22,8 +46,13 @@ export function getActorContext() {
 
 async function request(path, options = {}) {
   const headers = new Headers(options.headers || {});
-  headers.set('X-DriftWatch-Role', activeRole);
-  headers.set('X-DriftWatch-Actor', activeActor);
+  const token = getApiToken();
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  } else {
+    headers.set('X-DriftWatch-Role', activeRole);
+    headers.set('X-DriftWatch-Actor', activeActor);
+  }
 
   const res = await fetch(path, { ...options, headers });
   const text = await res.text();
@@ -249,6 +278,116 @@ export function seedDemoProject(options = {}) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(options || {})
   });
+}
+
+/**
+ * Subscribe to project Server-Sent Events without placing Bearer tokens in URLs.
+ * Uses native EventSource in local-demo mode and authenticated fetch streaming in token mode.
+ *
+ * @param {string} projectId
+ * @param {{ events?: string[], onOpen?: () => void, onEvent?: (type: string, data: any) => void, onError?: (err?: unknown) => void }} handlers
+ * @returns {{ close: () => void }}
+ */
+export function subscribeProjectEvents(projectId, handlers = {}) {
+  const { events = ['snapshot.created', 'gate.evaluated', 'monitor.ran'], onOpen, onEvent, onError } = handlers;
+  const url = `/api/projects/${projectId}/events`;
+  const token = getApiToken();
+
+  if (!token && typeof EventSource !== 'undefined') {
+    const es = new EventSource(url);
+    es.onopen = () => onOpen?.();
+    es.onerror = (err) => onError?.(err);
+    for (const evName of events) {
+      es.addEventListener(evName, (msg) => {
+        try {
+          onEvent?.(evName, JSON.parse(msg.data));
+        } catch {
+          onEvent?.(evName, null);
+        }
+      });
+    }
+    return { close: () => es.close() };
+  }
+
+  if (typeof fetch !== 'function') {
+    return { close: () => {} };
+  }
+
+  const controller = new AbortController();
+  const headers = token
+    ? { Authorization: `Bearer ${token}` }
+    : { 'X-DriftWatch-Role': activeRole, 'X-DriftWatch-Actor': activeActor };
+
+  fetch(url, { headers, signal: controller.signal })
+    .then(async (res) => {
+      if (!res.ok || !res.body) {
+        onError?.(new Error(`SSE stream failed (${res.status})`));
+        return;
+      }
+      onOpen?.();
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const blocks = buffer.split('\n\n');
+        buffer = blocks.pop() || '';
+        for (const block of blocks) {
+          let evName = 'message';
+          const dataLines = [];
+          for (const line of block.split('\n')) {
+            if (line.startsWith('event:')) evName = line.slice(6).trim();
+            else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+          }
+          if (dataLines.length > 0) {
+            try {
+              onEvent?.(evName, JSON.parse(dataLines.join('\n')));
+            } catch {
+              onEvent?.(evName, null);
+            }
+          }
+        }
+      }
+    })
+    .catch((err) => {
+      if (err?.name !== 'AbortError') {
+        onError?.(err);
+      }
+    });
+
+  return { close: () => controller.abort() };
+}
+
+export function getProjectTrends(projectId, { pair = '', limit = 30 } = {}) {
+  const qs = new URLSearchParams();
+  if (pair) qs.set('pair', pair);
+  if (limit) qs.set('limit', String(limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return request(`/api/projects/${projectId}/trends${suffix}`);
+}
+
+export function getProjectKpis(projectId) {
+  return request(`/api/projects/${projectId}/kpis`);
+}
+
+export function getKeyHistory(projectId, key, opts = {}) {
+  const params = typeof opts === 'number' ? { limit: opts } : opts || {};
+  const qs = new URLSearchParams();
+  if (params.environment) qs.set('environment', params.environment);
+  if (params.limit) qs.set('limit', String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return request(`/api/projects/${projectId}/keys/${encodeURIComponent(key)}/history${suffix}`);
+}
+
+export function getRollbackPatch(projectId, { environment, toVersion, format = 'env' }) {
+  const qs = new URLSearchParams({
+    environment,
+    toVersion: String(toVersion),
+    format
+  }).toString();
+  return request(`/api/projects/${projectId}/fix/rollback?${qs}`);
 }
 
 /**

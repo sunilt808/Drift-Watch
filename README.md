@@ -1,26 +1,44 @@
-# DriftWatch — Environment Config Drift & Secret Hygiene Platform
+# DriftWatch
 
-DriftWatch is a security-first MERN application (MongoDB, Express 4, React 18 + Vite, Node.js 22) and CLI gate for detecting environment configuration drift across `.env`, JSON, YAML, and Kubernetes `ConfigMap`/`Secret` manifests **without ever storing, logging, returning, patching, SSE-streaming, or leaking raw secret values**.
+Catch missing keys, unsafe config values, and accidental secret leaks across `dev`, `staging`, and `prod` before deployment.
 
-> **Core Security Invariant:** Every classified secret (`classify.js`) is stored strictly as a per-project HMAC-SHA256 fingerprint (`HASH_PEPPER`) alongside a masked preview (e.g., `••••9e7b (>16)`). Comparisons, rotation tracking, and simulation operate purely on fingerprints.
+### At a Glance
 
-**Submission Sections:** [Project Description & Features](#project-description--features) · [Technologies & Architecture](#technologies-used--application-architecture) · [Installation & Execution](#installation--execution-instructions) · [Screenshots & Demonstration](#screenshots--short-demonstration) · [Testing & Known Limitations](#testing--known-limitations) · [Code0 Usage Experience](#code0-usage-experience-35-development-activities)
+| | Summary |
+| :--- | :--- |
+| **Problem** | Deployments break or leak credentials when staging and production configs silently diverge (`DEBUG=true`, `localhost` URLs, missing keys, or reused secrets). |
+| **Solution** | Compares `.env`, JSON, YAML, and Kubernetes configs, calculates a `0–100%` Sync Score, flags policy risks, previews safe fixes, and blocks bad PRs in CI. |
+| **What's Different** | Zero plaintext secret storage, a shared CLI/API fail-closed Kubernetes parser (`422` with zero echo), live real-time dashboard updates, and rollback patches that swap secrets for `<REPLACE_ME>`. |
+| **Who It's For** | Backend, platform, and DevOps engineers shipping multi-environment apps via GitHub Actions and Docker. |
+| **Tech Stack** | MongoDB, Express 4, React 18 + Vite, Node.js 22, Zod 4, Docker Compose, OpenAPI 3.1, GitHub Actions (**90/90** backend tests at `92.11%`, **23/23** UI tests, **0** prod vulnerabilities). |
 
----
+> **Zero raw secrets stored:** Passwords and API keys are immediately turned into irreversible one-way fingerprints on the server and masked in the UI (for example, `••••9e7b`). DriftWatch still detects missing keys, mismatched values, secret reuse, and key rotations without ever saving, logging, or exposing the real secret.
+
+### See It Work in 30 Seconds
+
+```bash
+npm run scan:sample
+# Sync Score [prod vs staging]: 42.9% (2 same, 8 diff, 1 type, 3 missing)
+# Findings: 5 HIGH, 7 MEDIUM, 3 INFO (15 total)  -> exit code 1 (Gate: BLOCKED)
+```
+
+### How It Works
+
+1. **Upload or push configs** from the browser UI or CLI (`driftwatch push` / `scan`) in `.env`, JSON, YAML, or Kubernetes format.
+2. **Scramble secrets immediately** before anything is stored, logged, compared, or sent to any alert or AI workflow.
+3. **Compare environments & check rules** for missing keys, mismatched types, `DEBUG=true` in prod, `localhost` URLs, contract schemas, or reused/stale secrets.
+4. **Inspect drift & history live** in the web dashboard as snapshots arrive, including per-key change history and trend charts.
+5. **Fix safely or block releases** with generated patches (`<REPLACE_ME>` for secrets), GitHub PR gates (exit `0`/`1`/`2`), and sanitized CI failure diagnosis.
 
 ## Project Description & Features
 
-Production outages and security incidents frequently happen when staging and production configurations drift out of sync (missing keys, `DEBUG=true` left enabled, localhost URIs shipped to prod, unrotated or reused secrets, or unsafe YAML/Kubernetes patches). DriftWatch closes this gap both in the interactive control-plane UI and directly inside CI/CD pipelines.
-
 | Area | Implemented Features |
 | :--- | :--- |
-| **Parsers & Security** | Multi-format parsing (`.env`, JSON, YAML, Kubernetes `ConfigMap`/`Secret` with `data`, `stringData`, `binaryData`). Content-sniffed multi-document Kubernetes detection shared by CLI and API upload (`422` fail-closed on malformed `Secret` with zero content echo). Shared prototype-pollution-safe path setters and comment/format-preserving patch writers. |
-| **Drift, Rules & Simulation** | Key-by-key alignment (`IDENTICAL`, `DIFF_VALUE`, `TYPE_MISMATCH`, `MISSING_IN_ENV`, `IGNORED`), canonical alias mapping, normalized Sync Score (`42.9%` on the golden `payments-api` fixture), checked-in contract validation (`driftwatch.schema.json` / `.env.example`), banned key/value rules, and non-persisted what-if `simulateFixImpact` (including adopted-secret equivalence). |
-| **Continuous CI & DevOps (`F2`, `F8`)** | CLI `driftwatch scan` (`exit 0/1/2` gate), `driftwatch push` with project-scoped `DRIFTWATCH_INGEST_TOKENS`, root composite GitHub Action (`action.yml`), PR gate workflow (`.github/workflows/driftwatch-gate.yml`), and idempotent pre-commit installer (`driftwatch install-hook`). |
-| **Live Stream, Trends & Hygiene (`F1`, `F3`, `F4`, `F5`)** | In-process allow-listed `eventBus` streaming SSE over `GET /api/projects/:id/events`; `ScoreSample` time-series + `/trends` & `/kpis` + `backfill:trends`; fingerprint-only Secret Rotation & Age Tracker (`STALE_SECRET`, `NEVER_ROTATED_SINCE_FIRST_SEEN`, `REUSED_SECRET`); Config Time Machine key history, rollback patch generator (`<REPLACE_ME>` for secrets), and local `driftwatch history`. |
-| **CI Failure Auto-Heal & Guardrails** | Deterministic log triage + optional Gemini RCA behind central regex & high-entropy secret scrubbing (`heal.js`), guardrailed phases (`shadow` default, `reruns`, `pr_only`), UTF-8/UTF-16LE plan handling (`--plan-out` / `--from-plan`), and SHA-pinned `.github/workflows/ci-autofix.yml` with `allow-autofix` label gate. |
-| **Enterprise Hybrid UI (`frontend/`)** | Light-default **Enterprise Hybrid Control Plane** (`#131722` indigo-graphite rail, `#F3F5FA` canvas, `#FFFFFF` cards) + Warm Carbon dark toggle (`driftwatch_theme_v2`). Includes interactive **Cockpit** (`EnvironmentTopology`, `TelemetryCharts`, KPI summary), **Quick Diff Sandbox** (`/` toggle & `/sandbox` route with SVG Sync Score ring), split-pane **Explorer** (`ArrowUp`/`ArrowDown` keyboard stepping), **Triage Board**, **Fix Studio** (side-by-side diff), **Gate & Heal**, and **Integrations & Ops**. |
-| **API Docs & Live Demo (`F7`, `F9`)** | OpenAPI 3.1.0 spec (`GET /api/openapi.json`) + CSP-safe static reference (`GET /api/docs`) enforced by a 100% route-coverage test, plus scripted `npm run demo:live` / `npm run demo:reset` walkthroughs (disabled in `NODE_ENV=production`). |
+| **Parsers & Security** | Parses `.env`, JSON, YAML, and Kubernetes `ConfigMap`/`Secret` (`data`, `stringData`, `binaryData`). Shared CLI/API Kubernetes detection fails closed (`422`) on bad secrets without echoing values, and blocks prototype pollution and unsafe webhook redirects/private IPs. |
+| **Drift, Rules & Simulation** | Aligns keys (`IDENTICAL`, `DIFF_VALUE`, `TYPE_MISMATCH`, `MISSING_IN_ENV`, `IGNORED`), supports aliases, scores `42.9%` on `payments-api`, validates `driftwatch.schema.json` / `.env.example` contracts, enforces banned rules, and simulates projected score impact without modifying saved snapshots. |
+| **CI Gates, Streams & History** | CLI `scan` (`exit 0/1/2`), scoped CI `push` tokens, composite GitHub Action (`action.yml`), PR gate workflow, pre-commit `install-hook`, live browser EventSource updates, trend/KPI charts, fingerprint-only secret rotation alerts, and per-key change history + `<REPLACE_ME>` rollback previews. |
+| **CI Auto-Heal & Docs** | Deterministic CI failure diagnosis with optional Gemini analysis over already-scrubbed logs, guardrailed `shadow` default phase + `allow-autofix` label gate, OpenAPI 3.1 docs (`/api/docs`), and seeded live demo replay (`npm run demo:live`). |
+| **Interactive Web UI** | Workspace control plane with light and dark theme toggle, topology view, instant browser Diff Sandbox, keyboard-navigable Drift Matrix, findings triage board, side-by-side Fix Studio, gate & heal panel, and code-to-config scanner. |
 
 ---
 
@@ -108,9 +126,10 @@ npm run demo:live
 | `NODE_ENV` | `development` | Runtime mode (`production` enforces `DRIFTWATCH_API_TOKENS` at startup; exits `1` if missing) |
 | `HOST` | `127.0.0.1` | Server bind interface |
 | `PORT` | `5000` | Express HTTP port |
-| `MONGO_URI` | `mongodb://127.0.0.1:27017/driftwatch` | MongoDB connection URI |
+| `MONGO_URI` | `mongodb://127.0.0.1:27017/driftwatch` | MongoDB connection URI (or `MONGO_PORT=27018` for Compose host mapping) |
 | `HASH_PEPPER` | *Required (>= 32 chars)* | Secret server pepper for per-project HMAC-SHA256 secret fingerprinting |
 | `CORS_ORIGIN` | `http://127.0.0.1:5173,http://localhost:5173` | Allowed browser origins |
+| `TRUST_PROXY` | `0` (dev/test) · `1` (`production`) | Express `trust proxy` hop count for `express-rate-limit` behind Nginx/Docker/ALB |
 | `GEMINI_API_KEY` | *(optional)* | Enables Gemini LLM augmentation for CI Auto-Heal on already-scrubbed logs |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model ID for `ciHealService` |
 | `DRIFTWATCH_API_TOKENS` | `tok:devops:ci-runner,tok2:viewer:auditor` | Comma-separated `token:role:actor` or JSON array for Bearer RBAC |
@@ -166,7 +185,8 @@ node backend/bin/driftwatch.js heal --from-plan tmp/heal-plan.json --format mark
   * General API: `200 req/min` (`10000` in `test`)
   * Heavy compute (`/drift`, `/report`, `/compare`, `/simulate`, `/fix`, `/gate`, `/code-scan`, `/monitor`, `/ci-heal`, `/live-compare`): `60 req/min` (`5000` in `test`)
   * Snapshot uploads: `60 req/min` (`1000` in `test`), `200 KB` max upload size (`MAX_UPLOAD_BYTES`)
-* **Bounded SSE & Metrics:** `/api/projects/:id/events` enforces a cap of `20` concurrent streams per project (`429` beyond); `/api/metrics` requires authentication when tokens are configured (or restricts to localhost) and aggregates over a bounded day window (`default 30`, `max 90`, `?format=prometheus` supported).
+* **Bounded SSE & Metrics:** `/api/projects/:id/events` enforces a cap of `20` concurrent streams per project (`429` beyond), and the React client streams SSE via authenticated `fetch` in token mode so Bearer tokens never appear in URLs or request logs. `/api/metrics` requires authentication when tokens are configured (or restricts to localhost) and aggregates over a bounded day window (`default 30`, `max 90`, `?format=prometheus` supported).
+* **SSRF, ReDoS & Symlink Defenses:** Outbound alert webhooks (`schemas.js` + `driftService.js`) block loopback/private/link-local/IMDS IPs (`169.254.*`, `10.*`, `172.16-31.*`, `192.168.*`, `::ffff:*`, `.internal`, `.local`), embedded credentials, and HTTP redirects (`redirect: 'error'`, allowing `http://127.0.0.1` only outside `production`). Policy rule regexes reject nested-quantifier ReDoS/backreferences, workspace code scans skip non-regular/symlink entries, and Nginx static responses enforce `nosniff`, `DENY`, `no-referrer`, and `Permissions-Policy`.
 
 ---
 
@@ -175,6 +195,7 @@ node backend/bin/driftwatch.js heal --from-plan tmp/heal-plan.json --format mark
 ```text
 driftwatch/
 ├── action.yml                          # Root Composite GitHub Action wrapping CLI scan
+├── .dockerignore                       # Excludes node_modules, .env, docs, logs & builds from container context
 ├── docker-compose.yml                  # Dev Mongo + hardened full stack profile
 ├── package.json                        # Root scripts: dev, test, test:all, smoke, demo:live, demo:reset, backfill:trends
 ├── sample-data/                        # Golden demo fixtures (dev.env, staging.yaml, prod.json, driftwatch.schema.json, malformed.json)
@@ -267,25 +288,26 @@ $ npm run demo:live
 | Check | Command | Observed Result |
 | :--- | :--- | :--- |
 | **Backend Lint** | `npm --prefix backend run lint` | Passed (exit `0`) |
-| **Backend Test & Coverage** | `npm --prefix backend run test:coverage` | **12/12 suites**, **89/89 tests passed** (`92.07%` stmts · `73.87%` branch · `95.72%` funcs · `92.65%` lines) |
+| **Backend Test & Coverage** | `npm --prefix backend run test:coverage` | **12/12 suites**, **90/90 tests passed** (`92.11%` stmts · `74.34%` branch · `95.77%` funcs · `92.81%` lines) |
 | **Backend Prod Audit** | `npm --prefix backend audit --omit=dev --audit-level=high` | **0 vulnerabilities** |
 | **Frontend Lint** | `npm --prefix frontend run lint` | Passed (exit `0`) |
-| **Frontend Test & Coverage** | `npm --prefix frontend run test:coverage` | **1/1 file (`components.test.jsx`), 19/19 tests passed** (`77.09%` stmts · `62.71%` branch · `37.26%` funcs · `77.09%` lines) |
-| **Frontend Prod Build** | `npm --prefix frontend run build` | Passed (`1623` modules, `394.20 kB` JS bundle, `53.26 kB` CSS in `2.40s`) |
+| **Frontend Test & Coverage** | `npm --prefix frontend run test:coverage` | **1/1 file (`components.test.jsx`), 23/23 tests passed** (`77.69%` stmts · `63.73%` branch · `39.00%` funcs · `77.69%` lines) |
+| **Frontend Prod Build** | `npm --prefix frontend run build` | Passed (`1623` modules, `405.41 kB` JS bundle, `54.49 kB` CSS in `2.55s`) |
 | **Frontend Prod Audit** | `npm --prefix frontend audit --omit=dev --audit-level=high` | **0 vulnerabilities** |
-| **E2E API Smoke & Live Replay** | `npm run smoke` & `npm run demo:live` | Smoke: `seeded=payments-api, sync=42.9%, gate=BLOCKED` · Live replay: `gate=PASSED, monitor=OK, finalScore=88.5%, openFindings=1` |
-| **Live Browser E2E Suite** | Google Chrome DevTools (`1440×900`, 8 interactive flows) | **8/8 scenarios passed** (`0` uncaught JS/5xx errors; K8s `Secret` masking & fail-closed `422` verified; 8 live Chrome screenshots embedded above) |
+| **E2E API Smoke & Live Replay** | `npm run smoke`, `npm run demo:live` & live `:5000` probe | Smoke: `seeded=payments-api, sync=42.9%, gate=BLOCKED` · Live replay: `gate=PASSED, monitor=OK, finalScore=88.5%, openFindings=1` · Live `/kpis`, `/trends`, `/history`, `/rollback` (`<REPLACE_ME>`), & `/events` (`text/event-stream`) verified |
+| **Live Browser E2E Suite** | Google Chrome DevTools (`1440×900`, 8 interactive flows) | **8/8 scenarios passed** (`0` uncaught JS/5xx errors; K8s `Secret` masking & fail-closed `422` verified; 8 live Chrome screenshots embedded above; subsequent SSE/KPI/Time-Machine UI panels verified in Vitest `23/23` & live `:5000` API probes) |
+| **GitHub Actions CI (Live)** | Push workflow (`ci.yml` on `main`, Run `#50513570363`) | **Passed in `56s`** (live remote lint, audit, coverage, smoke, & Vite build on `c1056c3`) |
+| **Docker Compose Full Stack** | `docker compose --profile full up --build -d --wait` | All 3 containers **`healthy`** (`mongo:8.0.11`, `api` uid `1000(node)`, `ui` uid `101(nginx)`); `:8080` verified security headers, `token` auth (`401`/`201`), `42.9%` drift, `<REPLACE_ME>` rollback, & `text/event-stream` SSE proxy; cleaned via `down -v --rmi all` |
 | **CLI Real Gate & Heal** | `scan` + `heal --phase shadow --plan-out` + `heal --from-plan` | `scan` exit `1` (`42.9%`, `15` findings); `heal` exit `0` (`SAFE_AUTOFIX_PR`, `0.92`, projected `42.9% → 71.4%`) |
 
 *(Note: root `npm test` executes backend Jest only; use `npm run test:all` or individual `--prefix frontend` commands for both workspaces.)*
 
 ### Known Limitations
 
-1. **Frontend Wiring for Newest Platform APIs:** Backend endpoints for `F1–F5` (`/events` SSE, `/trends`, `/kpis`, `/keys/:key/history`, `/fix/rollback`) are implemented, tested, and documented in OpenAPI (`/api/docs`), while the React UI currently drives core matrix, sandbox, topology, telemetry, findings triage, contract rules, fix studio, gate/heal, monitor, code-scan, and audit views. Dedicated SSE/Trends/Time-Machine panels in the UI remain future work.
-2. **Single-Instance EventBus:** `eventBus.js` is in-process (`EventEmitter`); multi-replica API scaling requires replacing it with Redis Pub/Sub or MongoDB Change Streams.
-3. **Auth Header Demo Mode:** When `DRIFTWATCH_API_TOKENS` is empty in `development`, header-based `X-DriftWatch-Role` accepts loopback requests only (`127.0.0.1` / `::1`) and fails closed in `production` or non-`dev`/`test` environments.
-4. **Scrubber & Parser Boundaries:** Secret classification and log scrubbing rely on deterministic patterns plus high-entropy fallback (novel short/hex formats may require custom rule patterns); JSON array roots are unsupported.
-5. **External Execution Scope:** Live GitHub Actions remote runners, Gemini cloud inference, and full multi-container Docker Compose runtime (`docker compose --profile full up --build`) were validated through YAML/Dockerfile assertions, standalone `npm ci --dry-run` lockfile checks, CLI simulations, and mocked integration tests rather than external cloud execution.
+1. **Single-Instance EventBus:** `eventBus.js` is in-process (`EventEmitter`); multi-replica API scaling requires replacing it with Redis Pub/Sub or MongoDB Change Streams.
+2. **Auth Header Demo Mode & Ephemeral UI Token Storage:** When `DRIFTWATCH_API_TOKENS` is empty in `development`, header-based `X-DriftWatch-Role` accepts loopback requests only (`127.0.0.1` / `::1`) and fails closed in `production` or non-`dev`/`test` environments. In `token` mode, the UI stores the entered Bearer token only for the active tab via `sessionStorage`.
+3. **Scrubber & Parser Boundaries:** Secret classification and log scrubbing rely on deterministic patterns plus high-entropy fallback (novel short/hex formats may require custom rule patterns); JSON array roots are unsupported.
+4. **External Execution Scope:** Live GitHub Actions remote `ci.yml` ([Run #50513570363](https://github.com/sunilt808/Drift-Watch/actions/runs/50513570363)) and full multi-container Docker Compose runtime (`docker compose --profile full up --build`) both passed live; only live remote Gemini API inference (`GEMINI_API_KEY`) and automated `ci-autofix` PR writes remain tested deterministically and via mocked integration specs without live cloud LLM spend.
 
 ---
 
@@ -293,14 +315,12 @@ $ npm run demo:live
 
 ### Experience Summary
 
-*(Before final submission, summarize your authentic experience using the `frigga.code0` VS Code extension — e.g., what worked smoothly, where manual debugging or verification caught gaps, and fill 3–5 verified activities below.)*
+Using the **`frigga.code0` (CodeZero)** VS Code extension was helpful for rapid repository-wide security/DevOps auditing (`Security Reviewer` / full-panel review) and starting targeted edits from VS Code's local repo context while coordinating via OpenRouter-backed agents. Its main operational constraints during development were **`asks first` command confirmation prompts** when no task plan was approved upfront, **context/token pressure** when continuing inside a large existing thread, and **free-tier provider rate/token ceilings** on OpenRouter—reinforcing the habit of starting fresh small chats, verifying every generated diff with ESLint and tests, and auditing JSX/type syntax before committing.
 
 ### Specific Development Activities
 
 | # | Task | Category | How Code0 Helped | What I Independently Verified / Changed | Outcome |
 | :-: | :--- | :--- | :--- | :--- | :--- |
-| 1 | {{Task 1}} | {{Category}} | {{How Code0 assisted}} | {{Manual verification / test evidence}} | {{Outcome}} |
-| 2 | {{Task 2}} | {{Category}} | {{How Code0 assisted}} | {{Manual verification / test evidence}} | {{Outcome}} |
-| 3 | {{Task 3}} | {{Category}} | {{How Code0 assisted}} | {{Manual verification / test evidence}} | {{Outcome}} |
-| 4 | {{Task 4}} | {{Category}} | {{How Code0 assisted}} | {{Manual verification / test evidence}} | {{Outcome}} |
-| 5 | {{Task 5}} | {{Category}} | {{How Code0 assisted}} | {{Manual verification / test evidence}} | {{Outcome}} |
+| 1 | **5-Panel Repo Audit** (`docs/REVIEW_REPORT.md`) | Security / Architecture / QA | Audited backend, frontend, CI workflows, Docker, and README across 5 engineering roles; surfaced header-trust RBAC risk (`F-01`), `heal.js` redaction gaps (`F-03`), Docker pinning/healthchecks (`F-07`), missing `SIGTERM` shutdown (`F-08`), and README claim mismatches. | Reproduced real findings against source files (while filtering out false audit claims like existing `frontend` scripts/Dockerfile), then hardened `env.js`, `rbac.js`, `server.js`, `heal.js`, `docker-compose.yml`, workflows, and canary/K8s/CI tests. | Real audit findings resolved; backend suites expanded from `64` to `90` passing tests. |
+| 2 | **Live SSE Connection Badge & Refresh** (`ProjectDetailPage.jsx`) | Feature / Realtime UI (`F1`) | Used CodeZero **`Bug Hunter`** mode to wire `subscribeProjectEvents` in a `useEffect` hook and render an SSE status indicator inside `console-header-actions`. | Code0 emitted TypeScript generic syntax (`useState<'connecting' \| ...>`) inside `.jsx`, referenced an undeclared `loadAllRef`, and used an unstyled class; fixed to valid JSX + declared `loadAllRef = useRef(loadAll)`, added `.sse-pill` CSS in `app.css`, and added a Vitest SSE lifecycle test (`21/21` green at that checkpoint). | Live SSE badge and auto-refresh merged cleanly without lint or test warnings. |
+| 3 | **Scoped Multi-Task UI + Security Test Run** (`Bug Hunter` trial) | Dev Workflow & Guardrails | Tested batching `MatrixDrawer` key history, `TelemetryCharts` KPIs, and SSRF HTTP integration tests into a fresh prompt under `asks first` permission mode on OpenRouter `Auto (free)`. | Provider hit free-tier usage limits before applying file edits; ran `git status` and `git diff` to verify zero half-written changes on disk, then completed `MatrixDrawer` Time Machine, `TelemetryCharts` KPIs/Trend SVG, and `api.test.js` SSRF/ReDoS tests directly and verified all suites (`90` BE + `23` FE). | Clean fallback execution with `0` partial-edit regressions and verified full green suite. |

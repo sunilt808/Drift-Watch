@@ -21,7 +21,8 @@ import {
   listAuditEvents,
   getProjectDrift,
   getAuditReport,
-  updateProjectPolicies
+  updateProjectPolicies,
+  subscribeProjectEvents
 } from '../api/client';
 import { useToast } from '../hooks/useToast';
 import EnvironmentTopology from '../components/EnvironmentTopology';
@@ -53,6 +54,8 @@ export default function ProjectDetailPage({
   const [loadError, setLoadError] = useState('');
   const [actionError, setActionError] = useState('');
   const [exporting, setExporting] = useState(false);
+
+  const [sseState, setSseState] = useState('connecting');
 
   const [activeTab, setActiveTab] = useState('cockpit');
   const [snapshotSubTab, setSnapshotSubTab] = useState('upload');
@@ -158,12 +161,35 @@ export default function ProjectDetailPage({
     }
   }, [id, onDriftContextChange]);
 
+  const loadAllRef = useRef(loadAll);
+  useEffect(() => {
+    loadAllRef.current = loadAll;
+  }, [loadAll]);
+
   useEffect(() => {
     loadAll();
     return () => {
       if (onDriftContextChange) onDriftContextChange(null);
     };
   }, [loadAll, onDriftContextChange]);
+
+  // SSE subscription for project events; reconnects on id change, closed on unmount.
+  useEffect(() => {
+    if (!id) return undefined;
+    setSseState('connecting');
+    const sub = subscribeProjectEvents(id, {
+      events: ['snapshot.created', 'gate.evaluated', 'monitor.ran'],
+      onOpen: () => setSseState('live'),
+      onEvent: (type) => {
+        if (type === 'snapshot.created' || type === 'gate.evaluated' || type === 'monitor.ran') {
+          loadAllRef.current();
+          if (onProjectsChange) onProjectsChange();
+        }
+      },
+      onError: () => setSseState('reconnecting')
+    });
+    return () => sub.close();
+  }, [id, onProjectsChange]);
 
   async function handleRefreshWithSidebar() {
     await loadAll();
@@ -376,7 +402,21 @@ export default function ProjectDetailPage({
         </div>
 
         <div className="console-header-actions">
-          <button type="button" className="btn" onClick={loadAll} disabled={loading}>
+          <span
+            className={`sse-pill sse-${sseState}`}
+            role="status"
+            title={`Live Server-Sent Events stream status: ${sseState}`}
+          >
+            <span className="sse-dot" aria-hidden="true" />
+            <span>
+              {sseState === 'live'
+                ? 'Live SSE'
+                : sseState === 'connecting'
+                  ? 'Connecting…'
+                  : 'Reconnecting…'}
+            </span>
+          </span>
+          <button type="button" className="btn" onClick={handleRefreshWithSidebar} disabled={loading}>
             <RefreshCw size={14} className={loading ? 'dw-spin' : ''} /> Refresh
           </button>
           <button
@@ -482,7 +522,7 @@ export default function ProjectDetailPage({
               onOpenFix={() => handleOpenFix()}
             />
             <SummaryBar drift={drift} hidePairs />
-            <TelemetryCharts drift={drift} onInspectKey={handleInspectKey} />
+            <TelemetryCharts projectId={project.id} drift={drift} onInspectKey={handleInspectKey} />
           </>
         )}
 
@@ -502,6 +542,7 @@ export default function ProjectDetailPage({
               {drawerRow && isDesktopSplit && (
                 <MatrixDrawer
                   inline
+                  projectId={project.id}
                   row={drawerRow}
                   environments={drift?.environments || []}
                   findings={drift?.findings || []}
@@ -601,6 +642,7 @@ export default function ProjectDetailPage({
 
       {activeTab === 'matrix' && !isDesktopSplit && (
         <MatrixDrawer
+          projectId={project.id}
           row={drawerRow}
           environments={drift?.environments || []}
           findings={drift?.findings || []}

@@ -523,6 +523,26 @@ describe('API integration & MongoDB persistence', () => {
       .send({ bannedRules: [{ key: 'A', valuePattern: '[unclosed(' }] });
     expect(invalidBanRegex.status).toBe(400);
 
+    const redosContract = await request(app)
+      .put(`/api/projects/${projectId}/policies`)
+      .send({ contractRules: [{ key: 'A', pattern: '(a+)+$' }] });
+    expect(redosContract.status).toBe(400);
+
+    const redosBanned = await request(app)
+      .put(`/api/projects/${projectId}/policies`)
+      .send({ bannedRules: [{ key: 'A', valuePattern: '(.*)*' }] });
+    expect(redosBanned.status).toBe(400);
+
+    const ssrfImds = await request(app)
+      .put(`/api/projects/${projectId}/monitor`)
+      .send({ enabled: true, intervalMinutes: 5, webhookUrl: 'https://169.254.169.254/latest/meta-data' });
+    expect(ssrfImds.status).toBe(400);
+
+    const ssrfPrivate = await request(app)
+      .put(`/api/projects/${projectId}/monitor`)
+      .send({ enabled: true, intervalMinutes: 5, webhookUrl: 'https://10.0.0.5/hook' });
+    expect(ssrfPrivate.status).toBe(400);
+
     const sameEnvFix = await request(app).get(`/api/projects/${projectId}/fix?target=prod&baseline=prod`);
     expect(sameEnvFix.status).toBe(400);
 
