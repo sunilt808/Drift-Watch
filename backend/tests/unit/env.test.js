@@ -1,5 +1,8 @@
+const request = require('supertest');
 const { loadConfig } = require('../../src/config/env');
 const { createActorContextMiddleware } = require('../../src/middleware/rbac');
+const { createApp } = require('../../src/app');
+const { isSafeWebhookUrl, isSafeRegexPattern } = require('../../src/validators/schemas');
 
 describe('loadConfig', () => {
   test('fails fast when HASH_PEPPER is missing or shorter than 32 chars', () => {
@@ -89,5 +92,52 @@ describe('loadConfig', () => {
     });
     expect(errStaging).toBeTruthy();
     expect(errStaging.statusCode).toBe(503);
+  });
+
+  test('production safety: TRUST_PROXY defaults, SSRF guard, ReDoS filter, and X-Forwarded-For behind Nginx', async () => {
+    const devCfg = loadConfig({
+      NODE_ENV: 'development',
+      MONGO_URI: 'mongodb://127.0.0.1:27017/driftwatch',
+      HASH_PEPPER: 'a-very-secure-pepper-at-least-32-chars-long'
+    });
+    expect(devCfg.trustProxy).toBe(0);
+
+    const prodCfg = loadConfig({
+      NODE_ENV: 'production',
+      MONGO_URI: 'mongodb://127.0.0.1:27017/driftwatch',
+      HASH_PEPPER: 'a-very-secure-pepper-at-least-32-chars-long',
+      DRIFTWATCH_API_TOKENS: 'prod-tok:devops:prod-ops',
+      TRUST_PROXY: '1'
+    });
+    expect(prodCfg.trustProxy).toBe(1);
+
+    // Webhook SSRF checks
+    expect(isSafeWebhookUrl('https://hooks.slack.com/services/T00/B00/XXX', 'production')).toBe(true);
+    expect(isSafeWebhookUrl('https://169.254.169.254/latest/meta-data', 'production')).toBe(false);
+    expect(isSafeWebhookUrl('https://10.0.0.5/hook', 'production')).toBe(false);
+    expect(isSafeWebhookUrl('https://192.168.1.10/hook', 'production')).toBe(false);
+    expect(isSafeWebhookUrl('https://172.16.0.5/hook', 'production')).toBe(false);
+    expect(isSafeWebhookUrl('https://[::ffff:169.254.169.254]/hook', 'production')).toBe(false);
+    expect(isSafeWebhookUrl('https://user:pass@hooks.slack.com/services/a', 'production')).toBe(false);
+    expect(isSafeWebhookUrl('http://127.0.0.1:4000/hook', 'production')).toBe(false);
+    expect(isSafeWebhookUrl('http://127.0.0.1:4000/hook', 'test')).toBe(true);
+
+    // ReDoS checks
+    expect(isSafeRegexPattern('^(dev|staging|prod)$')).toBe(true);
+    expect(isSafeRegexPattern('(a+)+$')).toBe(false);
+    expect(isSafeRegexPattern('(a)\\1')).toBe(false);
+
+    // Proxied Nginx request under NODE_ENV=production does not throw ERR_ERL_UNEXPECTED_X_FORWARDED_FOR
+    const prodApp = createApp(prodCfg);
+    const healthRes = await request(prodApp)
+      .get('/api/health')
+      .set('X-Forwarded-For', '203.0.113.9');
+    expect(healthRes.status).toBe(200);
+    expect(healthRes.body.authMode).toBe('token');
+
+    const unauthRes = await request(prodApp)
+      .get('/api/metrics')
+      .set('X-Forwarded-For', '203.0.113.9');
+    expect(unauthRes.status).toBe(401);
   });
 });

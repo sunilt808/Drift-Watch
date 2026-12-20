@@ -1,4 +1,6 @@
-import { ArrowRight, BarChart3, PieChart } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ArrowRight, BarChart3, PieChart, TrendingUp } from 'lucide-react';
+import { getProjectKpis, getProjectTrends } from '../api/client';
 
 const SEV_ORDER = { HIGH: 0, MEDIUM: 1, LOW: 2, INFO: 3 };
 
@@ -70,7 +72,92 @@ function SeverityDonut({ counts, total }) {
   );
 }
 
-export default function TelemetryCharts({ drift, onInspectKey }) {
+function TrendSparkline({ points = [] }) {
+  if (!points || points.length === 0) return null;
+  const width = 460;
+  const height = 84;
+  const padX = 14;
+  const padY = 12;
+  const innerW = width - padX * 2;
+  const innerH = height - padY * 2;
+
+  const coords = points.map((pt, idx) => {
+    const x = points.length === 1 ? width / 2 : padX + (idx / (points.length - 1)) * innerW;
+    const clamped = Math.max(0, Math.min(100, Number(pt.score || 0)));
+    const y = padY + ((100 - clamped) / 100) * innerH;
+    return { x, y, pt };
+  });
+
+  const polyline = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+
+  return (
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      width="100%"
+      height={height}
+      className="trend-svg"
+      role="img"
+      aria-label={`Sync score trend across ${points.length} snapshots`}
+    >
+      <line x1={padX} y1={padY} x2={width - padX} y2={padY} stroke="var(--border)" strokeDasharray="3 3" />
+      <line x1={padX} y1={height - padY} x2={width - padX} y2={height - padY} stroke="var(--border)" />
+      {coords.length > 1 && (
+        <polyline
+          fill="none"
+          stroke="var(--accent)"
+          strokeWidth="2.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          points={polyline}
+        />
+      )}
+      {coords.map(({ x, y, pt }, idx) => (
+        <circle
+          key={pt.id || idx}
+          cx={x}
+          cy={y}
+          r="4"
+          fill={pt.gateStatus === 'BLOCKED' ? 'var(--high)' : 'var(--ok)'}
+          stroke="var(--surface)"
+          strokeWidth="1.5"
+        >
+          <title>{`${pt.pair} v${pt.snapshotVersion}: ${Number(pt.score).toFixed(1)}%${pt.gateStatus ? ` (${pt.gateStatus})` : ''}`}</title>
+        </circle>
+      ))}
+    </svg>
+  );
+}
+
+export default function TelemetryCharts({ projectId, drift, onInspectKey }) {
+  const [kpis, setKpis] = useState(null);
+  const [trendPoints, setTrendPoints] = useState([]);
+
+  useEffect(() => {
+    if (!projectId) {
+      setKpis(null);
+      setTrendPoints([]);
+      return undefined;
+    }
+
+    let active = true;
+    Promise.allSettled([
+      getProjectKpis(projectId),
+      getProjectTrends(projectId, { limit: 20 })
+    ]).then(([kpiRes, trendRes]) => {
+      if (!active) return;
+      if (kpiRes.status === 'fulfilled' && kpiRes.value) {
+        setKpis(kpiRes.value);
+      }
+      if (trendRes.status === 'fulfilled' && Array.isArray(trendRes.value?.points)) {
+        setTrendPoints(trendRes.value.points);
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [projectId, drift]);
+
   if (!drift) return null;
 
   const scores = drift.scores || [];
@@ -96,8 +183,78 @@ export default function TelemetryCharts({ drift, onInspectKey }) {
     .slice(0, 5);
 
   return (
-    <div className="grid-2" aria-label="Drift and hygiene telemetry charts">
-      <section className="card" aria-label="Pairwise drift distribution">
+    <div className="stack-lg" aria-label="Drift and hygiene telemetry charts">
+      {kpis && (
+        <section className="kpi-grid-4" aria-label="Continuous platform KPIs">
+          <div className="kpi-card kpi-accent-indigo">
+            <div className="kpi-header">
+              <span>Primary Parity</span>
+              <span className="mono">{kpis.primaryPair || 'pair'}</span>
+            </div>
+            <div className="kpi-num mono">
+              {typeof kpis.currentScore === 'number' ? `${kpis.currentScore.toFixed(1)}%` : '—'}
+            </div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-header">
+              <span>7-Day Score Delta</span>
+              <span>trend</span>
+            </div>
+            <div
+              className="kpi-num mono"
+              style={{
+                color:
+                  typeof kpis.delta7d === 'number' && kpis.delta7d > 0
+                    ? 'var(--ok-fg)'
+                    : typeof kpis.delta7d === 'number' && kpis.delta7d < 0
+                      ? 'var(--high-fg)'
+                      : 'var(--text)'
+              }}
+            >
+              {typeof kpis.delta7d === 'number'
+                ? `${kpis.delta7d >= 0 ? '+' : ''}${kpis.delta7d.toFixed(1)}%`
+                : '0.0%'}
+            </div>
+          </div>
+          <div className="kpi-card kpi-accent-sky">
+            <div className="kpi-header">
+              <span>Gate Pass Rate</span>
+              <span className="mono">{kpis.gateEvaluations || 0} runs</span>
+            </div>
+            <div className="kpi-num mono">
+              {typeof kpis.gatePassRate === 'number' ? `${kpis.gatePassRate.toFixed(1)}%` : '—'}
+            </div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-header">
+              <span>Resolution MTTR</span>
+              <span className="mono">{kpis.driftVelocityPerDay ?? 0}/day</span>
+            </div>
+            <div className="kpi-num mono">
+              {typeof kpis.mttrHours === 'number' ? `${kpis.mttrHours}h` : '—'}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {trendPoints.length > 0 && (
+        <section className="card" aria-label="Snapshot Sync Score history trend">
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title row-inline">
+                <TrendingUp size={16} style={{ color: 'var(--accent)' }} /> Sync Score History Trend
+              </h2>
+              <div className="panel-sub">
+                Historical parity across recorded snapshots ({trendPoints.length} sample{trendPoints.length === 1 ? '' : 's'} · green = clean/passed, red = gate blocked)
+              </div>
+            </div>
+          </div>
+          <TrendSparkline points={trendPoints} />
+        </section>
+      )}
+
+      <div className="grid-2">
+        <section className="card" aria-label="Pairwise drift distribution">
         <div className="panel-header">
           <div>
             <h2 className="panel-title row-inline">
@@ -225,6 +382,7 @@ export default function TelemetryCharts({ drift, onInspectKey }) {
           </div>
         </div>
       </section>
+      </div>
     </div>
   );
 }

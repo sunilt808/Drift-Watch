@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Routes, Route, MemoryRouter } from 'react-router-dom';
 import ToastProvider from '../components/ToastProvider';
@@ -53,6 +53,11 @@ vi.mock('../api/client', async () => {
     getMetrics: vi.fn(),
     getFixPatch: vi.fn(),
     simulateRemediation: vi.fn(),
+    getProjectTrends: vi.fn().mockResolvedValue({ points: [] }),
+    getProjectKpis: vi.fn().mockResolvedValue(null),
+    getKeyHistory: vi.fn().mockResolvedValue({ key: '', events: [] }),
+    getRollbackPatch: vi.fn(),
+    subscribeProjectEvents: vi.fn(() => ({ close: vi.fn() })),
     copyTextSafe: vi.fn().mockResolvedValue(true)
   };
 });
@@ -1123,8 +1128,181 @@ describe('DriftWatch UI components', () => {
       expect(textErr.code).toBe('HTTP_ERROR');
       expect(textErr.message).toBe('Request failed with status 502');
       expect(textErr.details).toBeNull();
+
+      // Verify Bearer Authorization header is attached cleanly when a session API token is set
+      fetchSpy.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ projects: [] })
+      });
+      actualClient.setApiToken('prod-secret-token-xyz');
+      await actualClient.listProjects();
+      const sentHeaders = fetchSpy.mock.calls[2][1].headers;
+      expect(sentHeaders.get('Authorization')).toBe('Bearer prod-secret-token-xyz');
+      expect(sentHeaders.get('X-DriftWatch-Role')).toBeNull();
     } finally {
+      actualClient.clearApiToken();
       globalThis.fetch = origFetch;
     }
+  });
+
+  it('switches App header control from local role selector to Bearer token input in token auth mode', async () => {
+    const user = userEvent.setup();
+    client.clearApiToken();
+    client.checkHealth.mockResolvedValue({ status: 'ok', db: 'connected', authMode: 'token' });
+    client.listProjects.mockResolvedValue({ projects: [] });
+    client.getMetrics.mockResolvedValue(null);
+
+    renderWithProviders(<App />);
+
+    const tokenInput = await screen.findByLabelText(/Bearer API token/i);
+    expect(screen.queryByLabelText('RBAC Role')).not.toBeInTheDocument();
+
+    await user.type(tokenInput, 'tok_prod_session_123');
+    await user.click(screen.getByRole('button', { name: /Unlock/i }));
+
+    expect(client.getApiToken()).toBe('tok_prod_session_123');
+    expect(await screen.findByRole('button', { name: /Clear session Bearer token/i })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Clear session Bearer token/i }));
+    expect(client.getApiToken()).toBe('');
+  });
+
+  it('subscribes to SSE updates in ProjectDetailPage and refreshes on snapshot events', async () => {
+    let handlers = null;
+    const closeSpy = vi.fn();
+    client.subscribeProjectEvents.mockImplementation((_pid, opts) => {
+      handlers = opts;
+      return { close: closeSpy };
+    });
+    client.getProject.mockResolvedValue({
+      project: { id: 'p-sse', name: 'sse-demo', environments: ['staging', 'prod'], latestSnapshots: {} }
+    });
+    client.listSnapshots.mockResolvedValue({ snapshots: [] });
+    client.listAuditEvents.mockResolvedValue({ events: [] });
+    client.getProjectDrift.mockRejectedValue(
+      new client.ApiError(409, 'INSUFFICIENT_SNAPSHOTS', 'Need at least 2 environments.')
+    );
+
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/projects/p-sse']}>
+        <ToastProvider>
+          <Routes>
+            <Route path="/projects/:id" element={<ProjectDetailPage />} />
+          </Routes>
+        </ToastProvider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('sse-demo')).toBeInTheDocument();
+    expect(screen.getByText(/Connecting/i)).toBeInTheDocument();
+
+    await act(async () => {
+      handlers.onOpen();
+    });
+    expect(await screen.findByText('Live SSE')).toBeInTheDocument();
+
+    const callsBefore = client.getProject.mock.calls.length;
+    await act(async () => {
+      handlers.onEvent('snapshot.created', { version: 2 });
+    });
+    await waitFor(() => {
+      expect(client.getProject.mock.calls.length).toBeGreaterThan(callsBefore);
+    });
+
+    unmount();
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders Config Time Machine history and sanitized rollback patch in MatrixDrawer without secret leaks', async () => {
+    const user = userEvent.setup();
+    client.getKeyHistory.mockResolvedValueOnce({
+      key: 'STRIPE_API_KEY',
+      events: [
+        {
+          environment: 'prod',
+          version: 2,
+          createdAt: '2026-12-20T10:00:00.000Z',
+          eventType: 'rotated',
+          classification: 'secret',
+          secretRotated: true,
+          previousValue: null,
+          value: null,
+          preview: '••••9e7b',
+          actor: 'devops-ops'
+        }
+      ]
+    });
+    client.getRollbackPatch.mockResolvedValueOnce({
+      environment: 'prod',
+      fromVersion: 3,
+      toVersion: 2,
+      format: 'env',
+      patch: 'LOG_LEVEL=info\nSTRIPE_API_KEY=<REPLACE_ME>'
+    });
+
+    const row = {
+      key: 'STRIPE_API_KEY',
+      rowStatus: 'diff-value',
+      isSecret: true,
+      secretState: 'rotated',
+      cells: {
+        staging: { status: 'present', type: 'string', classification: 'secret', preview: '••••1111' },
+        prod: { status: 'present', type: 'string', classification: 'secret', preview: '••••9e7b' }
+      }
+    };
+
+    renderWithProviders(
+      <MatrixDrawer
+        inline
+        projectId="proj-tm-1"
+        row={row}
+        environments={['staging', 'prod']}
+        findings={[]}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText(/Config Time Machine/i)).toBeInTheDocument();
+    expect(await screen.findByText('Rotated')).toBeInTheDocument();
+    expect(screen.getByText(/••••9e7b \(HMAC secret/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Rollback v2/i }));
+    expect(await screen.findByText(/Rollback prod v3 → v2/i)).toBeInTheDocument();
+    expect(screen.getByText(/STRIPE_API_KEY=<REPLACE_ME>/)).toBeInTheDocument();
+  });
+
+  it('renders continuous Ops KPI strip and Sync Score History Trend SVG in TelemetryCharts', async () => {
+    client.getProjectKpis.mockResolvedValueOnce({
+      primaryPair: 'prod vs staging',
+      currentScore: 88.5,
+      delta7d: 45.6,
+      gatePassRate: 75.0,
+      gateEvaluations: 4,
+      mttrHours: 1.5,
+      driftVelocityPerDay: 0.25
+    });
+    client.getProjectTrends.mockResolvedValueOnce({
+      points: [
+        { id: 's1', pair: 'prod:staging', snapshotVersion: 1, score: 42.9, gateStatus: 'BLOCKED' },
+        { id: 's2', pair: 'prod:staging', snapshotVersion: 2, score: 88.5, gateStatus: 'PASSED' }
+      ]
+    });
+
+    renderWithProviders(
+      <TelemetryCharts
+        projectId="proj-kpi-1"
+        drift={{
+          scores: [{ pair: 'prod vs staging', score: 88.5, identicalCount: 6, diffCount: 1, mismatchCount: 0, missingCount: 0, unionCount: 7 }],
+          findings: [],
+          summary: { severityCounts: { HIGH: 0, MEDIUM: 1, LOW: 0, INFO: 1 } }
+        }}
+      />
+    );
+
+    expect(await screen.findByText('+45.6%')).toBeInTheDocument();
+    expect(screen.getByText('75.0%')).toBeInTheDocument();
+    expect(screen.getByText('1.5h')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: /Sync score trend across 2 snapshots/i })).toBeInTheDocument();
   });
 });

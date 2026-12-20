@@ -22,6 +22,13 @@ const { AppError } = require('./utils/errors');
  */
 function createApp(config) {
   const app = express();
+  const trustProxy =
+    typeof config.trustProxy === 'number'
+      ? config.trustProxy
+      : config.nodeEnv === 'production'
+        ? 1
+        : 0;
+  app.set('trust proxy', trustProxy);
 
   app.use(helmet());
   app.use(

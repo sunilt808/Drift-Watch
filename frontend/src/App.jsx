@@ -21,7 +21,10 @@ import {
   listProjects,
   getMetrics,
   setActorContext,
-  getActorContext
+  getActorContext,
+  getApiToken,
+  setApiToken,
+  clearApiToken
 } from './api/client';
 import { useToast } from './hooks/useToast';
 import CommandPalette from './components/CommandPalette';
@@ -54,6 +57,8 @@ export default function App() {
   const [sidebarError, setSidebarError] = useState('');
   const [role, setRole] = useState(() => getActorContext().role);
   const [actorName, setActorName] = useState(() => getActorContext().actor);
+  const [hasApiToken, setHasApiToken] = useState(() => Boolean(getApiToken()));
+  const [tokenInput, setTokenInput] = useState('');
   const [theme, setTheme] = useState(readInitialTheme);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
@@ -139,12 +144,34 @@ export default function App() {
     toast.info(`Switched local demo role to "${nextRole}".`);
   }
 
+  function handleApplyApiToken(e) {
+    e.preventDefault();
+    const saved = setApiToken(tokenInput);
+    if (!saved) {
+      toast.warn('Enter a Bearer API token.');
+      return;
+    }
+    setHasApiToken(true);
+    setTokenInput('');
+    toast.success('Session Bearer token stored (memory/sessionStorage only).');
+    refreshSidebarProjects();
+  }
+
+  function handleClearApiToken() {
+    clearApiToken();
+    setHasApiToken(false);
+    setTokenInput('');
+    toast.info('Session Bearer token cleared.');
+    refreshSidebarProjects();
+  }
+
   function toggleTheme() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }
 
   const isHealthy = health.status === 'ok' && health.db === 'connected';
-  const isViewer = role === 'viewer';
+  const isTokenMode = health.authMode === 'token';
+  const isViewer = !isTokenMode && role === 'viewer';
   const hideOffscreenSidebar = isMobileViewport && !mobileMenuOpen;
 
   return (
@@ -306,22 +333,59 @@ export default function App() {
               </span>
             )}
 
-            <div className="rbac-inline" title={`Active actor: ${actorName}`}>
-              <label htmlFor="rbac-role" className="rbac-label">
-                <UserCheck size={13} /> <span>Role</span>
-              </label>
-              <select
-                id="rbac-role"
-                aria-label="RBAC Role"
-                className="rbac-select"
-                value={role}
-                onChange={(e) => handleRoleChange(e.target.value)}
-              >
-                <option value="devops">devops</option>
-                <option value="developer">developer</option>
-                <option value="viewer">viewer</option>
-              </select>
-            </div>
+            {isTokenMode ? (
+              hasApiToken ? (
+                <div className="rbac-inline" title="Session Bearer token active">
+                  <span className="rbac-label">
+                    <Lock size={13} /> <span>Token Auth</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={handleClearApiToken}
+                    aria-label="Clear session Bearer token"
+                  >
+                    Sign out
+                  </button>
+                </div>
+              ) : (
+                <form className="rbac-inline" onSubmit={handleApplyApiToken}>
+                  <label htmlFor="api-token-input" className="rbac-label">
+                    <Lock size={13} />
+                  </label>
+                  <input
+                    id="api-token-input"
+                    type="password"
+                    className="token-inline-input"
+                    value={tokenInput}
+                    onChange={(e) => setTokenInput(e.target.value)}
+                    placeholder="Bearer API token"
+                    aria-label="Bearer API token"
+                    autoComplete="off"
+                  />
+                  <button type="submit" className="btn btn-sm btn-primary">
+                    Unlock
+                  </button>
+                </form>
+              )
+            ) : (
+              <div className="rbac-inline" title={`Active actor: ${actorName}`}>
+                <label htmlFor="rbac-role" className="rbac-label">
+                  <UserCheck size={13} /> <span>Role</span>
+                </label>
+                <select
+                  id="rbac-role"
+                  aria-label="RBAC Role"
+                  className="rbac-select"
+                  value={role}
+                  onChange={(e) => handleRoleChange(e.target.value)}
+                >
+                  <option value="devops">devops</option>
+                  <option value="developer">developer</option>
+                  <option value="viewer">viewer</option>
+                </select>
+              </div>
+            )}
 
             <button
               type="button"

@@ -1,5 +1,78 @@
 const { z } = require('zod');
 
+function isSafeRegexPattern(pattern) {
+  if (!pattern) return true;
+  if (/\\[1-9]/.test(pattern)) return false;
+  const stripped = String(pattern)
+    .replace(/\\./g, '')
+    .replace(/\[[^\]]*\]/g, '_');
+  if (/\([^()]*[+*][^()]*\)[+*?{]/.test(stripped)) {
+    return false;
+  }
+  try {
+    new RegExp(pattern);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isPrivateIpOrReservedHost(rawHost) {
+  const host = String(rawHost || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.local') ||
+    host === '0.0.0.0' ||
+    host === '::' ||
+    host === '::1' ||
+    host.startsWith('::ffff:') ||
+    host.startsWith('fe80:') ||
+    host.startsWith('fc') ||
+    host.startsWith('fd')
+  ) {
+    return true;
+  }
+
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4Match) {
+    const [a, b, c, d] = ipv4Match.slice(1).map(Number);
+    if ([a, b, c, d].some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  return false;
+}
+
+function isSafeWebhookUrl(rawUrl, nodeEnv = process.env.NODE_ENV) {
+  if (!rawUrl) return true;
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl));
+  } catch {
+    return false;
+  }
+  if (parsed.username || parsed.password) {
+    return false;
+  }
+  if (nodeEnv !== 'production' && parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1') {
+    return true;
+  }
+  if (parsed.protocol !== 'https:') {
+    return false;
+  }
+  return !isPrivateIpOrReservedHost(parsed.hostname);
+}
+
 const objectIdSchema = z.string().regex(/^[0-9a-fA-F]{24}$/, 'Invalid project ID format.');
 
 const createProjectSchema = z.object({
@@ -72,15 +145,10 @@ const contractRuleSchema = z.object({
     .string()
     .trim()
     .max(200)
-    .refine((val) => {
-      if (!val) return true;
-      try {
-        new RegExp(val);
-        return true;
-      } catch {
-        return false;
-      }
-    }, 'Invalid regular expression pattern.')
+    .refine(
+      (val) => isSafeRegexPattern(val),
+      'Invalid or unsafe regular expression pattern (nested quantifiers/backreferences disallowed).'
+    )
     .optional(),
   environments: z.array(z.string().trim().min(1)).max(10).optional().default([])
 });
@@ -101,15 +169,10 @@ const bannedRuleSchema = z.object({
     .string()
     .trim()
     .max(200)
-    .refine((val) => {
-      if (!val) return true;
-      try {
-        new RegExp(val);
-        return true;
-      } catch {
-        return false;
-      }
-    }, 'Invalid regular expression pattern.')
+    .refine(
+      (val) => isSafeRegexPattern(val),
+      'Invalid or unsafe regular expression pattern (nested quantifiers/backreferences disallowed).'
+    )
     .optional()
     .default(''),
   environments: z.array(z.string().trim().min(1)).max(10).optional().default([]),
@@ -161,8 +224,8 @@ const monitorUpdateSchema = z.object({
     .trim()
     .max(300)
     .refine(
-      (val) => !val || /^https:\/\/.+/i.test(val) || /^http:\/\/127\.0\.0\.1(?::\d+)?\//i.test(val),
-      'Webhook URL must use https:// or http://127.0.0.1/'
+      (val) => isSafeWebhookUrl(val),
+      'Webhook URL must use a public https:// endpoint (localhost/private/metadata IPs blocked in production).'
     )
     .optional()
     .default('')
@@ -240,5 +303,7 @@ module.exports = {
   trendsQuerySchema,
   keyParamSchema,
   keyHistoryQuerySchema,
-  rollbackQuerySchema
+  rollbackQuerySchema,
+  isSafeWebhookUrl,
+  isSafeRegexPattern
 };

@@ -185,6 +185,7 @@ function scanCodeDirectory(rootDir, entriesByEnv, environments) {
         }
         continue;
       }
+      if (!item.isFile()) continue;
       const ext = path.extname(item.name).toLowerCase();
       if (!CODE_EXTENSIONS.has(ext)) continue;
       const fullPath = path.join(dir, item.name);

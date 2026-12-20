@@ -4,7 +4,7 @@ services:
     container_name: driftwatch-mongo
     restart: unless-stopped
     ports:
-      - "127.0.0.1:27017:27017"
+      - "127.0.0.1:${MONGO_PORT:-27017}:27017"
     volumes:
       - driftwatch_mongo_data:/data/db
     healthcheck:

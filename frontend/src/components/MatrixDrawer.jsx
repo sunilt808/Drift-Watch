@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { X, Lock, Wrench, EyeOff, ShieldAlert, ClipboardCopy } from 'lucide-react';
-import { copyTextSafe } from '../api/client';
+import { X, Lock, Wrench, EyeOff, ShieldAlert, ClipboardCopy, History, RotateCcw } from 'lucide-react';
+import { copyTextSafe, getKeyHistory, getRollbackPatch } from '../api/client';
 import { useToast } from '../hooks/useToast';
 
 export default function MatrixDrawer({
+  projectId,
   row,
   environments = [],
   findings = [],
@@ -16,6 +17,36 @@ export default function MatrixDrawer({
   const closeBtnRef = useRef(null);
   const prevFocusRef = useRef(null);
   const [copiedKeyIssue, setCopiedKeyIssue] = useState(false);
+  const [timeline, setTimeline] = useState([]);
+  const [timelineLoading, setTimelineLoading] = useState(false);
+  const [rollbackPreview, setRollbackPreview] = useState(null);
+  const [rollbackLoading, setRollbackLoading] = useState(false);
+
+  useEffect(() => {
+    setRollbackPreview(null);
+    if (!projectId || !row?.key) {
+      setTimeline([]);
+      setTimelineLoading(false);
+      return undefined;
+    }
+
+    let active = true;
+    setTimelineLoading(true);
+    getKeyHistory(projectId, row.key, { limit: 8 })
+      .then((res) => {
+        if (active) setTimeline(res?.events || []);
+      })
+      .catch(() => {
+        if (active) setTimeline([]);
+      })
+      .finally(() => {
+        if (active) setTimelineLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [projectId, row?.key]);
 
   useEffect(() => {
     if (!row || inline) return undefined;
@@ -60,6 +91,30 @@ export default function MatrixDrawer({
     } else {
       toast.error('Clipboard access blocked by browser.');
     }
+  }
+
+  async function handlePreviewRollback(ev) {
+    if (!projectId || !ev?.environment || !ev?.version) return;
+    setRollbackLoading(true);
+    try {
+      const res = await getRollbackPatch(projectId, {
+        environment: ev.environment,
+        toVersion: ev.version,
+        format: 'env'
+      });
+      setRollbackPreview(res);
+    } catch (err) {
+      toast.error(err?.message || 'Unable to generate rollback patch.');
+    } finally {
+      setRollbackLoading(false);
+    }
+  }
+
+  async function handleCopyRollback() {
+    if (!rollbackPreview?.patch) return;
+    const ok = await copyTextSafe(rollbackPreview.patch);
+    if (ok) toast.success('Copied sanitized rollback patch (<REPLACE_ME> placeholders).');
+    else toast.error('Clipboard access blocked by browser.');
   }
 
   const content = (
@@ -185,6 +240,75 @@ export default function MatrixDrawer({
             </div>
           )}
         </div>
+
+        {projectId && (
+          <div>
+            <div className="muted row-inline" style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '0.45rem' }}>
+              <History size={13} style={{ color: 'var(--accent)' }} /> Config Time Machine ({timeline.length})
+            </div>
+
+            {timelineLoading ? (
+              <div className="muted" style={{ fontSize: '0.82rem' }}>Loading key history…</div>
+            ) : timeline.length === 0 ? (
+              <div className="muted" style={{ fontSize: '0.82rem' }}>No multi-version changes recorded for this key yet.</div>
+            ) : (
+              <div className="list-stack">
+                {timeline.map((ev, idx) => (
+                  <div key={`${ev.environment}-${ev.version}-${idx}`} className="list-row">
+                    <div className="row-between" style={{ gap: '0.4rem', flexWrap: 'wrap' }}>
+                      <div className="row-inline" style={{ gap: '0.35rem', flexWrap: 'wrap' }}>
+                        <span className="chip mono" style={{ fontSize: '0.72rem' }}>
+                          {ev.environment} · v{ev.version}
+                        </span>
+                        <span className={`sev-badge sev-${ev.eventType === 'removed' ? 'HIGH' : ev.eventType === 'added' ? 'INFO' : 'MEDIUM'}`}>
+                          {ev.eventType}
+                        </span>
+                        {ev.secretRotated && (
+                          <span className="chip chip-accent" style={{ fontSize: '0.7rem' }}>
+                            Rotated
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        disabled={rollbackLoading}
+                        onClick={() => handlePreviewRollback(ev)}
+                        title={`Generate sanitized rollback patch to ${ev.environment} v${ev.version}`}
+                      >
+                        <RotateCcw size={12} /> Rollback v{ev.version}
+                      </button>
+                    </div>
+                    <div className="mono muted" style={{ fontSize: '0.78rem', marginTop: '0.28rem', wordBreak: 'break-word' }}>
+                      {ev.classification === 'secret'
+                        ? `${ev.preview || '••••'} (HMAC secret · ${ev.actor || 'operator'})`
+                        : `${ev.previousValue !== null && ev.previousValue !== undefined ? `${String(ev.previousValue)} → ` : ''}${String(ev.value ?? 'removed')} · ${ev.actor || 'operator'}`}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {rollbackPreview && (
+              <div className="rollback-preview stack-sm" style={{ marginTop: '0.65rem' }}>
+                <div className="row-between">
+                  <strong className="mono" style={{ fontSize: '0.76rem' }}>
+                    Rollback {rollbackPreview.environment} v{rollbackPreview.fromVersion} → v{rollbackPreview.toVersion}
+                  </strong>
+                  <div className="row-inline">
+                    <button type="button" className="btn btn-sm" onClick={handleCopyRollback}>
+                      <ClipboardCopy size={12} /> Copy Patch
+                    </button>
+                    <button type="button" className="btn btn-sm btn-ghost" onClick={() => setRollbackPreview(null)}>
+                      Close
+                    </button>
+                  </div>
+                </div>
+                <pre className="code-pre" style={{ maxHeight: '160px', margin: 0 }}>{rollbackPreview.patch}</pre>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </>
   );

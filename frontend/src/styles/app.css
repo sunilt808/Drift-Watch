@@ -339,6 +339,61 @@
   color: var(--text);
 }
 
+.token-inline-input {
+  width: 138px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  padding: 0.14rem 0.25rem;
+  outline: none;
+}
+
+.token-inline-input::placeholder {
+  color: var(--muted);
+}
+
+.sse-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.36rem;
+  padding: 0.28rem 0.56rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.sse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--muted);
+}
+
+.sse-live {
+  color: var(--ok-fg);
+  border-color: color-mix(in srgb, var(--ok) 40%, var(--border));
+  background: color-mix(in srgb, var(--ok) 10%, var(--surface));
+}
+
+.sse-live .sse-dot {
+  background: var(--ok);
+}
+
+.sse-reconnecting {
+  color: var(--medium-fg);
+  border-color: color-mix(in srgb, var(--medium) 45%, var(--border));
+}
+
+.sse-reconnecting .sse-dot {
+  background: var(--medium);
+}
+
 .theme-toggle {
   display: inline-flex;
   align-items: center;
@@ -829,10 +884,32 @@
 }
 
 .grid-2 > *,
+.kpi-grid-4 > *,
 .blueprint-grid > *,
 .form-grid-2 > *,
 .form-grid-1-2 > * {
   min-width: 0;
+}
+
+.kpi-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 0.8rem;
+}
+
+.trend-svg {
+  display: block;
+  width: 100%;
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.rollback-preview {
+  padding: 0.7rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-inset);
 }
 
 .form-grid-2 {
