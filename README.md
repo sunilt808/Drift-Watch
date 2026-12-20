@@ -1,41 +1,44 @@
-# DriftWatch — Catch Config Mistakes & Secret Leaks Before Production
+# DriftWatch
 
-**Stop broken deployments before they happen.** Every week, teams ship outages caused by a single wrong environment variable (`DEBUG=true` in production, a `localhost` URL left in staging, or an expired API key).
+Catch missing keys, unsafe config values, and accidental secret leaks across `dev`, `staging`, and `prod` before deployment.
 
-**DriftWatch** compares configuration files across `dev`, `staging`, and `prod` (`.env`, JSON, YAML, and Kubernetes), computes a plain-English **Sync Score** (`0–100%`), flags security hazards, generates safe patches, and automatically blocks bad pull requests in CI — **without ever storing, logging, or exposing your raw passwords or API keys.**
+### At a Glance
 
-> **Security Guarantee:** Secrets are immediately converted into one-way cryptographic fingerprints (`HMAC-SHA256`) and masked in the UI (`••••9e7b`). Drift comparison, rotation tracking, and rollback work cleanly without plaintext secrets.
-
-### In 60 Seconds (For Reviewers & Recruiters)
-
-| | What It Means |
+| | Summary |
 | :--- | :--- |
-| **Problem Solved** | Eliminates "worked in staging, crashed in prod" outages and accidental secret leaks across config formats. |
-| **Tech Stack** | **MERN** (`MongoDB`, `Express 4`, `React 18 + Vite`, `Node.js 22`), Zod 4, Docker, & GitHub Actions CLI Gate (`driftwatch`). |
-| **How It Works** | **1.** Upload or CLI-push configs → **2.** Inspect visual Parity Matrix, Trends & Findings → **3.** Export `<REPLACE_ME>` fix patches or fail bad PRs in CI. |
-| **Quality & CI** | **`90/90` backend tests** (`92.11%` coverage) · **`23/23` UI tests** · **`0` prod vulnerabilities** · [Live GitHub Actions CI Passing](https://github.com/sunilt808/Drift-Watch/actions/runs/50513570363). |
+| **Problem** | Deployments break or leak credentials when staging and production configs silently diverge (`DEBUG=true`, `localhost` URLs, missing keys, or reused secrets). |
+| **Solution** | Compares `.env`, JSON, YAML, and Kubernetes configs, calculates a `0–100%` Sync Score, flags policy risks, previews safe fixes, and blocks bad PRs in CI. |
+| **What's Different** | Zero plaintext secret storage, a shared CLI/API fail-closed Kubernetes parser (`422` with zero echo), live real-time dashboard updates, and rollback patches that swap secrets for `<REPLACE_ME>`. |
+| **Who It's For** | Backend, platform, and DevOps engineers shipping multi-environment apps via GitHub Actions and Docker. |
+| **Tech Stack** | MongoDB, Express 4, React 18 + Vite, Node.js 22, Zod 4, Docker Compose, OpenAPI 3.1, GitHub Actions (**90/90** backend tests at `92.11%`, **23/23** UI tests, **0** prod vulnerabilities). |
 
-| Dashboard Cockpit (`payments-api` @ `42.9%`) | Actionable Findings Triage Board |
-| :---: | :---: |
-| ![Workspace Cockpit](screenshots/03-cockpit.png) | ![Triage Board](screenshots/08-triage-board.png) |
+> **Zero raw secrets stored:** Passwords and API keys are immediately turned into irreversible one-way fingerprints on the server and masked in the UI (for example, `••••9e7b`). DriftWatch still detects missing keys, mismatched values, secret reuse, and key rotations without ever saving, logging, or exposing the real secret.
 
-**Quick Navigation:** [Features](#project-description--features) · [Tech & Architecture](#technologies-used--application-architecture) · [Setup & Run](#installation--execution-instructions) · [Full Walkthrough & CLI](#screenshots--short-demonstration) · [Tests & Limits](#testing--known-limitations) · [Code0 Experience](#code0-usage-experience-35-development-activities)
+### See It Work in 30 Seconds
 
----
+```bash
+npm run scan:sample
+# Sync Score [prod vs staging]: 42.9% (2 same, 8 diff, 1 type, 3 missing)
+# Findings: 5 HIGH, 7 MEDIUM, 3 INFO (15 total)  -> exit code 1 (Gate: BLOCKED)
+```
+
+### How It Works
+
+1. **Upload or push configs** from the browser UI or CLI (`driftwatch push` / `scan`) in `.env`, JSON, YAML, or Kubernetes format.
+2. **Scramble secrets immediately** before anything is stored, logged, compared, or sent to any alert or AI workflow.
+3. **Compare environments & check rules** for missing keys, mismatched types, `DEBUG=true` in prod, `localhost` URLs, contract schemas, or reused/stale secrets.
+4. **Inspect drift & history live** in the web dashboard as snapshots arrive, including per-key change history and trend charts.
+5. **Fix safely or block releases** with generated patches (`<REPLACE_ME>` for secrets), GitHub PR gates (exit `0`/`1`/`2`), and sanitized CI failure diagnosis.
 
 ## Project Description & Features
 
-Production outages and security incidents frequently happen when staging and production configurations drift out of sync (missing keys, `DEBUG=true` left enabled, localhost URIs shipped to prod, unrotated or reused secrets, or unsafe YAML/Kubernetes patches). DriftWatch closes this gap both in the interactive control-plane UI and directly inside CI/CD pipelines.
-
 | Area | Implemented Features |
 | :--- | :--- |
-| **Parsers & Security** | Multi-format parsing (`.env`, JSON, YAML, Kubernetes `ConfigMap`/`Secret` with `data`, `stringData`, `binaryData`). Content-sniffed multi-document Kubernetes detection shared by CLI and API upload (`422` fail-closed on malformed `Secret` with zero content echo). Shared prototype-pollution-safe path setters and comment/format-preserving patch writers. |
-| **Drift, Rules & Simulation** | Key-by-key alignment (`IDENTICAL`, `DIFF_VALUE`, `TYPE_MISMATCH`, `MISSING_IN_ENV`, `IGNORED`), canonical alias mapping, normalized Sync Score (`42.9%` on the golden `payments-api` fixture), checked-in contract validation (`driftwatch.schema.json` / `.env.example`), banned key/value rules, and non-persisted what-if `simulateFixImpact` (including adopted-secret equivalence). |
-| **Continuous CI & DevOps (`F2`, `F8`)** | CLI `driftwatch scan` (`exit 0/1/2` gate), `driftwatch push` with project-scoped `DRIFTWATCH_INGEST_TOKENS`, root composite GitHub Action (`action.yml`), PR gate workflow (`.github/workflows/driftwatch-gate.yml`), and idempotent pre-commit installer (`driftwatch install-hook`). |
-| **Live Stream, Trends & Hygiene (`F1`, `F3`, `F4`, `F5`)** | In-process allow-listed `eventBus` streaming SSE over `GET /api/projects/:id/events` + live UI auto-refresh pill; `ScoreSample` time-series + `/trends` & `/kpis` Cockpit KPI cards/sparkline; fingerprint-only Secret Rotation & Age Tracker (`STALE_SECRET`, `NEVER_ROTATED_SINCE_FIRST_SEEN`, `REUSED_SECRET`); Config Time Machine key history & sanitized `<REPLACE_ME>` rollback preview in `MatrixDrawer`, plus local `driftwatch history`. |
-| **CI Failure Auto-Heal & Guardrails** | Deterministic log triage + optional Gemini RCA behind central regex & high-entropy secret scrubbing (`heal.js`), guardrailed phases (`shadow` default, `reruns`, `pr_only`), UTF-8/UTF-16LE plan handling (`--plan-out` / `--from-plan`), and SHA-pinned `.github/workflows/ci-autofix.yml` with `allow-autofix` label gate. |
-| **Enterprise Hybrid UI (`frontend/`)** | Light-default **Enterprise Hybrid Control Plane** (`#131722` indigo-graphite rail, `#F3F5FA` canvas, `#FFFFFF` cards) + Warm Carbon dark toggle (`driftwatch_theme_v2`). Includes interactive **Cockpit** (`EnvironmentTopology`, `TelemetryCharts` + Ops KPIs + Sync Trend SVG), **Live SSE** auto-refresh pill, session-scoped Bearer token unlock UI when `authMode=token`, **Quick Diff Sandbox** (`/sandbox`), split-pane **Explorer** + **Config Time Machine** drawer, **Triage Board**, **Fix Studio**, **Gate & Heal**, and **Integrations & Ops**. |
-| **API Docs & Live Demo (`F7`, `F9`)** | OpenAPI 3.1.0 spec (`GET /api/openapi.json`) + CSP-safe static reference (`GET /api/docs`) enforced by a 100% route-coverage test, plus scripted `npm run demo:live` / `npm run demo:reset` walkthroughs (disabled in `NODE_ENV=production`). |
+| **Parsers & Security** | Parses `.env`, JSON, YAML, and Kubernetes `ConfigMap`/`Secret` (`data`, `stringData`, `binaryData`). Shared CLI/API Kubernetes detection fails closed (`422`) on bad secrets without echoing values, and blocks prototype pollution and unsafe webhook redirects/private IPs. |
+| **Drift, Rules & Simulation** | Aligns keys (`IDENTICAL`, `DIFF_VALUE`, `TYPE_MISMATCH`, `MISSING_IN_ENV`, `IGNORED`), supports aliases, scores `42.9%` on `payments-api`, validates `driftwatch.schema.json` / `.env.example` contracts, enforces banned rules, and simulates projected score impact without modifying saved snapshots. |
+| **CI Gates, Streams & History** | CLI `scan` (`exit 0/1/2`), scoped CI `push` tokens, composite GitHub Action (`action.yml`), PR gate workflow, pre-commit `install-hook`, live browser EventSource updates, trend/KPI charts, fingerprint-only secret rotation alerts, and per-key change history + `<REPLACE_ME>` rollback previews. |
+| **CI Auto-Heal & Docs** | Deterministic CI failure diagnosis with optional Gemini analysis over already-scrubbed logs, guardrailed `shadow` default phase + `allow-autofix` label gate, OpenAPI 3.1 docs (`/api/docs`), and seeded live demo replay (`npm run demo:live`). |
+| **Interactive Web UI** | Workspace control plane with light and dark theme toggle, topology view, instant browser Diff Sandbox, keyboard-navigable Drift Matrix, findings triage board, side-by-side Fix Studio, gate & heal panel, and code-to-config scanner. |
 
 ---
 

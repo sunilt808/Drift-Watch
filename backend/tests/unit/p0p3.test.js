@@ -843,6 +843,7 @@ data:
     });
     expect(wfText).toContain('allow-autofix');
     expect(wfText).toContain('heal-summary-safe.md');
+    expect(wfText).toContain('--repo "${{ github.repository }}"');
   });
 
   test('T10, T11, T16 & QA hotspots: shared path guard, dot/dash env keys, multiline rejection, entropy scrub, codeScan dir, db, scheduler, errorHandler', async () => {

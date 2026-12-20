@@ -208,6 +208,7 @@ jobs:
             git commit -m "chore(autofix): apply verified non-secret drift patches"
             git push origin "$BRANCH"
             gh pr create \
+              --repo "${{ github.repository }}" \
               --title "chore(autofix): Gemini CI diagnosis & safe non-secret fixes" \
               --body-file .driftwatch-rca/heal-summary-safe.md \
               --base main \
@@ -223,7 +224,7 @@ jobs:
         run: |
           PR_NUM="${{ needs.diagnose.outputs.pr_number }}"
           if [ -n "$PR_NUM" ] && [ "$PR_NUM" != "null" ]; then
-            gh pr comment "$PR_NUM" --body-file .driftwatch-rca/heal-summary-safe.md
+            gh pr comment "$PR_NUM" --repo "${{ github.repository }}" --body-file .driftwatch-rca/heal-summary-safe.md
           else
             cat .driftwatch-rca/heal-summary-safe.md >> "$GITHUB_STEP_SUMMARY"
           fi
