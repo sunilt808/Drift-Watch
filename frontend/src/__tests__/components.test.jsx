@@ -237,38 +237,42 @@ describe('DriftWatch UI components', () => {
     const onSelectKey = vi.fn();
     const onOpenFixForKey = vi.fn();
 
-    renderWithProviders(
-      <>
-        <CommandPalette
-          open
-          onClose={vi.fn()}
-          projects={[{ id: 'p1', name: 'payments-api', environments: ['dev', 'prod'] }]}
-          currentDrift={{
-            matrix: {
-              rows: [{ key: 'STRIPE_KEY', rowStatus: 'missing', isSecret: true, secretState: 'partial' }]
-            }
-          }}
-          onSelectKey={onSelectKey}
-        />
-        <MatrixDrawer
-          row={{
-            key: 'PORT',
-            rowStatus: 'diff',
-            isSecret: false,
-            cells: { dev: { status: 'present', classification: 'plain', type: 'number', value: 3000 } }
-          }}
-          environments={['dev']}
-          findings={[]}
-          onClose={vi.fn()}
-          onOpenFixForKey={onOpenFixForKey}
-        />
-      </>
+    const { unmount } = renderWithProviders(
+      <CommandPalette
+        open
+        onClose={vi.fn()}
+        projects={[{ id: 'p1', name: 'payments-api', environments: ['dev', 'prod'] }]}
+        currentDrift={{
+          matrix: {
+            rows: [{ key: 'STRIPE_KEY', rowStatus: 'missing', isSecret: true, secretState: 'partial' }]
+          }
+        }}
+        onSelectKey={onSelectKey}
+      />
     );
 
-    await user.type(screen.getByPlaceholderText(/Jump to workspace/i), 'STRIPE_KEY');
+    const paletteInput = screen.getByPlaceholderText(/Jump to workspace/i);
+    await waitFor(() => expect(paletteInput).toHaveFocus());
+    await user.type(paletteInput, 'STRIPE_KEY');
     expect(screen.getByRole('listbox')).toBeInTheDocument();
     expect(screen.getByRole('option', { name: /STRIPE_KEY/i })).toBeInTheDocument();
     expect(client.getActorContext().actor).toBe('local-operator');
+    unmount();
+
+    renderWithProviders(
+      <MatrixDrawer
+        row={{
+          key: 'PORT',
+          rowStatus: 'diff',
+          isSecret: false,
+          cells: { dev: { status: 'present', classification: 'plain', type: 'number', value: 3000 } }
+        }}
+        environments={['dev']}
+        findings={[]}
+        onClose={vi.fn()}
+        onOpenFixForKey={onOpenFixForKey}
+      />
+    );
 
     await user.click(screen.getByRole('button', { name: /Open Fix Studio/i }));
     expect(onOpenFixForKey).toHaveBeenCalledWith('PORT');
