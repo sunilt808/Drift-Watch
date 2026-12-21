@@ -12,6 +12,7 @@ Secrets are never stored as plain text. They become one-way fingerprints, so the
 - Shows a clear difference table, a findings list, and safe fix suggestions.
 - Blocks a GitHub pull request when serious problems are found.
 - Updates the browser live when new configs arrive.
+- Explains CI failures on the pull request with an AI self-healer. It only suggests changes by default; automatic fix PRs need an explicit label.
 
 ## Technologies Used & Application Architecture
 
@@ -50,6 +51,21 @@ To scan files without the web page:
 ```bash
 npm run scan:sample
 ```
+
+To try the self-healer locally:
+
+```bash
+node backend/bin/driftwatch.js heal \
+  --base sample-data/staging.yaml --target sample-data/prod.json \
+  --phase shadow --format markdown
+```
+
+For GitHub Actions, add these repository secrets:
+
+- `GEMINI_API_KEY` — enables Gemini explanations of CI failures.
+- `GEMINI_MODEL` — optional, defaults to `gemini-3.5-flash-lite`.
+
+Without the key, the healer still explains failures using built-in rules. No secret values are sent to Gemini.
 
 ## Screenshots & Short Demonstration
 
