@@ -24,7 +24,7 @@ const {
 } = require('../middleware/upload');
 const { requireWriteAccess } = require('../middleware/rbac');
 
-function createProjectRouter({ hashPepper, nodeEnv, geminiApiKey = '', geminiModel = 'gemini-2.5-flash' }) {
+function createProjectRouter({ hashPepper, nodeEnv, geminiApiKey = '', geminiModel = 'gemini-3.5-flash-lite' }) {
   const router = express.Router();
   const snapshotController = createSnapshotController(hashPepper);
   const monitorController = createMonitorController(hashPepper);

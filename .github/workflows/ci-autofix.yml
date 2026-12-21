@@ -56,7 +56,7 @@ jobs:
         id: rca
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL: gemini-2.5-flash
+          GEMINI_MODEL: ${{ secrets.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
         run: |
           node backend/bin/driftwatch.js heal \
             --base sample-data/staging.yaml \

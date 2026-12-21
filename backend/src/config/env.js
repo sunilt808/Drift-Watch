@@ -13,7 +13,7 @@ const envSchema = z.object({
   CORS_ORIGIN: z.string().default('http://127.0.0.1:5173,http://localhost:5173'),
   TRUST_PROXY: z.coerce.number().int().min(0).max(5).optional(),
   GEMINI_API_KEY: z.string().trim().optional().default(''),
-  GEMINI_MODEL: z.string().trim().min(1).default('gemini-2.5-flash'),
+  GEMINI_MODEL: z.string().trim().min(1).default('gemini-3.5-flash-lite'),
   DRIFTWATCH_API_TOKENS: z.string().trim().optional().default(''),
   DRIFTWATCH_INGEST_TOKENS: z.string().trim().optional().default('')
 });
