@@ -1,0 +1,16 @@
+{
+  "NODE_ENV": "production",
+  "PORT": 3000,
+  "DEBUG": false,
+  "LOG_LEVEL": "info",
+  "DB_HOST": "db.prod.internal",
+  "DB_PORT": 27017,
+  "DB_POOL_MAX": 20,
+  "REDIS_URL": "redis://redis.prod.internal:6379",
+  "REDIS_TIMEOUT_MS": 500,
+  "JWT_SECRET": "prod-jwt-CLEANCANARY-7f3a91c2",
+  "STRIPE_API_KEY": "sk_live_PRODCLEAN_2b8e4f6a1c9d",
+  "STRIPE_WEBHOOK_SECRET": "whsec_PRODCLEAN_5d7c1e9a3b2f",
+  "FEATURE_NEW_CHECKOUT": true,
+  "API_BASE_URL": "https://api.example.com"
+}
