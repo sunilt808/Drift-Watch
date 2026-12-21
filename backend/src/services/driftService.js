@@ -599,7 +599,7 @@ async function runCiHealDiagnosis({
   baseline,
   rawFailureLog = '',
   geminiApiKey = '',
-  geminiModel = 'gemini-2.5-flash',
+  geminiModel = 'gemini-3.5-flash-lite',
   actor = 'local-operator'
 }) {
   const { drift, project, entriesByEnv } = await computeProjectDriftInternal(projectId, {

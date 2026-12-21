@@ -233,7 +233,7 @@ function createApp(config) {
       hashPepper: config.hashPepper,
       nodeEnv: config.nodeEnv,
       geminiApiKey: config.geminiApiKey || '',
-      geminiModel: config.geminiModel || 'gemini-2.5-flash'
+      geminiModel: config.geminiModel || 'gemini-3.5-flash-lite'
     })
   );
   app.use('/api/demo', createDemoRouter({ hashPepper: config.hashPepper }));
