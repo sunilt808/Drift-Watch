@@ -32,7 +32,7 @@ jobs:
           set +e
           node backend/bin/driftwatch.js scan \
             --base sample-data/staging.yaml \
-            --target sample-data/prod.json \
+            --target sample-data/production.json \
             --contract sample-data/driftwatch.schema.json \
             --fail-on high \
             --format markdown > driftwatch-report.md
